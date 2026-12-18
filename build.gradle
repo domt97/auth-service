@@ -55,6 +55,10 @@ dependencies {
 	implementation "org.springframework.boot:spring-boot-configuration-processor"
 	implementation 'org.projectlombok:lombok'
 
+	// Circuit breakers in front of Keycloak (KeycloakConfig), their states as metrics.
+	implementation 'io.github.resilience4j:resilience4j-circuitbreaker:2.2.0'
+	implementation 'io.github.resilience4j:resilience4j-micrometer:2.2.0'
+
 	// Only for @Hidden on the internal controllers; the API docs are off (application.yaml).
 	implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:2.3.0")
 
@@ -74,6 +78,8 @@ tasks.named('test') {
 
 // Testcontainers 1.21.4 works with recent Docker Engine releases; the Boot 3.2.3 BOM would pick 1.19.x.
 ext['testcontainers.version'] = '1.21.4'
+// oms-core declares commons-lang3 3.18.0 and Testcontainers 1.21 needs it (ArrayFill); the Boot 3.2.3 BOM would force 3.13.0.
+ext['commons-lang3.version'] = '3.18.0'
 
 // Integration tests: the real servers (ports), later a Keycloak and a Redis container (Testcontainers).
 // Run with ./gradlew integrationTest; not part of `test` or `check`. CI runs them in the job "Integration tests".
@@ -86,6 +92,7 @@ testing {
 				implementation 'org.springframework.boot:spring-boot-starter-test'
 				implementation 'org.springframework.security:spring-security-test'
 				implementation 'org.testcontainers:junit-jupiter'
+				implementation 'org.awaitility:awaitility'
 				compileOnly 'org.projectlombok:lombok'
 				annotationProcessor 'org.projectlombok:lombok'
 				runtimeOnly 'org.junit.platform:junit-platform-launcher'

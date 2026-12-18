@@ -17,6 +17,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * generated in-memory user. The issuer and JWK URIs are dummies; nothing is fetched at startup.
  */
 @SpringBootTest(properties = {
+        "app.keycloak.base-url=http://127.0.0.1:9",
+        "app.keycloak.token-client.secret=test-token-secret",
+        "app.keycloak.admin-client.secret=test-admin-secret",
         "oms.security.issuer-uri=http://idp.invalid/realms/oms",
         "oms.security.jwk-set-uri=http://idp.invalid/realms/oms/certs"
 })

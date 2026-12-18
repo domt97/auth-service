@@ -30,7 +30,9 @@ class ApplicationConfigTest {
             "org.apache.tomcat",
             "org.apache.catalina",
             "org.apache.coyote",
-            "sun.net.www.protocol.http.HttpURLConnection"
+            "sun.net.www.protocol.http.HttpURLConnection",
+            "jdk.httpclient.HttpClient",
+            "jdk.internal.httpclient.debug"
     };
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()

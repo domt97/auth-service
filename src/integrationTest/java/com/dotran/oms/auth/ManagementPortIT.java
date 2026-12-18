@@ -24,6 +24,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "management.server.port=0",
+        "app.keycloak.base-url=http://127.0.0.1:9",
+        "app.keycloak.token-client.secret=test-token-secret",
+        "app.keycloak.admin-client.secret=test-admin-secret",
         "oms.security.issuer-uri=http://idp.invalid/realms/oms",
         "oms.security.jwk-set-uri=http://idp.invalid/realms/oms/certs"
 })
@@ -42,6 +45,9 @@ class ManagementPortIT {
                 .timeout(Duration.ofSeconds(10)).method(method, HttpRequest.BodyPublishers.noBody());
         if (authorization != null) {
             request.header("Authorization", authorization);
+        }
+        if ("POST".equals(method)) {
+            request.header("Content-Type", "application/json"); // else the request guard answers 415 first
         }
         return http.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
     }

@@ -1,0 +1,139 @@
+package com.dotran.oms.auth.infrastructure.rest;
+
+import com.dotran.oms.auth.application.exception.IdentityProviderUnavailableException;
+import com.dotran.oms.auth.application.exception.SessionEndedException;
+import com.dotran.oms.auth.domain.exception.InvalidInputException;
+import com.dotran.oms.core.rest.ErrorResponse;
+import com.dotran.oms.core.rest.GlobalExceptionHandler;
+import jakarta.servlet.http.HttpServletRequest;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.lang.NonNull;
+import org.springframework.lang.Nullable;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.ServletWebRequest;
+import org.springframework.web.context.request.WebRequest;
+
+import java.time.Duration;
+import java.time.Instant;
+
+/**
+ * oms-core's handler with this service's errors, and logging that never carries an exception message: a message here
+ * can quote a request body (a JSON parse error quotes the token or password it failed on). The oms-core handler itself
+ * is left out of the component scan (AuthServiceApplication); this subclass replaces it.
+ * Framework errors (405, 404, 406 ...) are an {@link ErrorResponse} with the status name as code.
+ * <ul>
+ *   <li>400 VALIDATION: a missing, blank or too long value, or an unreadable body (fixed message, nothing echoed);</li>
+ *   <li>401 SESSION_ENDED: Keycloak answered {@code invalid_grant} to a refresh;</li>
+ *   <li>503 AUTH_UNAVAILABLE + Retry-After: Keycloak unavailable, misconfigured, or the breaker open.</li>
+ * </ul>
+ */
+@Slf4j
+@RestControllerAdvice
+public class AuthExceptionHandler extends GlobalExceptionHandler {
+
+    static final String VALIDATION = "VALIDATION";
+    static final String SESSION_ENDED = "SESSION_ENDED";
+    static final String AUTH_UNAVAILABLE = "AUTH_UNAVAILABLE";
+
+    @ExceptionHandler(InvalidInputException.class)
+    public ResponseEntity<ErrorResponse> invalidInput(InvalidInputException ex, HttpServletRequest request) {
+        log.warn("Rejected: {} field={}", ex.getClass().getSimpleName(), ex.field());
+        return body(HttpStatus.BAD_REQUEST, VALIDATION, ex.getMessage(), request.getRequestURI(), null);
+    }
+
+    @ExceptionHandler(SessionEndedException.class)
+    public ResponseEntity<ErrorResponse> sessionEnded(SessionEndedException ex, HttpServletRequest request) {
+        return body(HttpStatus.UNAUTHORIZED, SESSION_ENDED, "Session ended", request.getRequestURI(), null);
+    }
+
+    @ExceptionHandler(IdentityProviderUnavailableException.class)
+    public ResponseEntity<ErrorResponse> unavailable(IdentityProviderUnavailableException ex,
+                                                     HttpServletRequest request) {
+        return body(HttpStatus.SERVICE_UNAVAILABLE, AUTH_UNAVAILABLE, "Sign-in is unavailable, try again later",
+                request.getRequestURI(), ex.retryAfter());
+    }
+
+    @Override
+    protected ResponseEntity<Object> handleHttpMessageNotReadable(@NonNull HttpMessageNotReadableException ex,
+                                                                  @NonNull HttpHeaders headers,
+                                                                  @NonNull HttpStatusCode status,
+                                                                  @NonNull WebRequest request) {
+        log.warn("Rejected: {}", ex.getClass().getSimpleName());
+        String path = ((ServletWebRequest) request).getRequest().getRequestURI();
+        return new ResponseEntity<>(error(HttpStatus.BAD_REQUEST, VALIDATION, "Malformed request body", path),
+                HttpStatus.BAD_REQUEST);
+    }
+
+    /**
+     * Every other framework error (405, 404 for an unknown path, 406, 415 from MVC ...) as an {@link ErrorResponse}
+     * whose code is the status name, instead of Spring's ProblemDetail; its headers (e.g. Allow) are kept.
+     */
+    @Override
+    protected ResponseEntity<Object> handleExceptionInternal(@NonNull Exception ex, @Nullable Object body,
+                                                             @NonNull HttpHeaders headers,
+                                                             @NonNull HttpStatusCode statusCode,
+                                                             @NonNull WebRequest request) {
+        HttpStatus status = HttpStatus.resolve(statusCode.value());
+        HttpStatus known = status == null ? HttpStatus.INTERNAL_SERVER_ERROR : status;
+        String path = request instanceof ServletWebRequest servlet ? servlet.getRequest().getRequestURI() : null;
+        return new ResponseEntity<>(error(known, known.name(), known.getReasonPhrase(), path), headers, known);
+    }
+
+    /** 401 and 403 from oms-core exceptions: the class only. */
+    @Override
+    protected void logDenied(Exception ex) {
+        log.warn("Denied: {}", ex.getClass().getSimpleName());
+    }
+
+    /** An unexpected 500: the class and a stack trace whose messages are all removed. */
+    @Override
+    protected void logError(Exception ex) {
+        log.error("Unexpected {}", ex.getClass().getName(), Redacted.of(ex));
+    }
+
+    private static ResponseEntity<ErrorResponse> body(HttpStatus status, String code, String message, String path,
+                                                      Duration retryAfter) {
+        ResponseEntity.BodyBuilder builder = ResponseEntity.status(status);
+        if (retryAfter != null) {
+            builder.header(HttpHeaders.RETRY_AFTER, Long.toString(Math.max(1, (retryAfter.toMillis() + 999) / 1000)));
+        }
+        return builder.body(error(status, code, message, path));
+    }
+
+    private static ErrorResponse error(HttpStatus status, String code, String message, String path) {
+        return ErrorResponse.builder().timestamp(Instant.now()).status(status.value()).error(message).code(code)
+                .path(path).build();
+    }
+
+    /** A copy of a throwable chain with class names and stack frames only (no message, no suppressed). */
+    static final class Redacted extends RuntimeException {
+
+        private Redacted(String className) {
+            super(className, null, false, true);
+        }
+
+        static Redacted of(Throwable t) {
+            return copy(t, 0);
+        }
+
+        private static Redacted copy(Throwable t, int depth) {
+            Redacted r = new Redacted(t.getClass().getName());
+            r.setStackTrace(t.getStackTrace());
+            if (t.getCause() != null && t.getCause() != t && depth < 8) {
+                r.initCause(copy(t.getCause(), depth + 1));
+            }
+            return r;
+        }
+
+        @Override
+        public String toString() {
+            return getMessage();
+        }
+    }
+}
