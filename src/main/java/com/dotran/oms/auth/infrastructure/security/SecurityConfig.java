@@ -9,17 +9,20 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.annotation.Order;
 import org.springframework.core.env.Environment;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.util.matcher.AndRequestMatcher;
 import org.springframework.security.web.util.matcher.AntPathRequestMatcher;
+import org.springframework.security.web.util.matcher.AnyRequestMatcher;
 import org.springframework.security.web.util.matcher.OrRequestMatcher;
 
 /**
  * Service tokens (ADR 0009) with oms-core's {@link OmsSecurity}: two chains, settings under {@code oms.security}
- * (application.yaml). {@code /internal/**} is ENFORCE with audience {@code oms-auth-internal}. There is <b>no
+ * (application.yaml). {@code /internal/**} is ENFORCE with audience {@code oms-auth-internal}, and only oms-gateway's
+ * client passes ({@link GatewayClientRule}: {@code azp} = {@code app.security.gateway-client}). There is <b>no
  * {@code /v1} chain</b>: this service has no user endpoint, so {@code /v1/**} falls into the other chain and is denied.
  * Every other path is denied, except the actuator health and metrics on the management port
  * ({@link ManagementPortRequestMatcher}; Spring Boot applies this filter chain to the management context too).
@@ -50,7 +53,14 @@ public class SecurityConfig {
 
     @Bean
     @Order(1)
-    public SecurityFilterChain internalChain(HttpSecurity http, OmsSecurity security) throws Exception {
+    public SecurityFilterChain internalChain(HttpSecurity http, OmsSecurity security,
+                                             @Value("${app.security.gateway-client}") String gatewayClient)
+            throws Exception {
+        // Registered first on the same configurer, so it decides every /internal request before oms-core's
+        // anyRequest().authenticated() (which is never reached). AnyRequestMatcher is a request matcher, not
+        // anyRequest(), so oms-core can still add its own anyRequest() afterwards (AuthControllerSliceTest builds this chain and checks 401 and 403).
+        GatewayClientRule rule = new GatewayClientRule(gatewayClient);
+        http.authorizeHttpRequests(rules -> rules.requestMatchers(AnyRequestMatcher.INSTANCE).access(rule));
         return security.internalChain(http);
     }
 

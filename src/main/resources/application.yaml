@@ -38,6 +38,24 @@ oms:
     service-audience: oms-auth-internal
 
 app:
+  security:
+    # The only client whose service token may call this service (GatewayClientRule: azp).
+    gateway-client: oms-gateway
+  auth:
+    budget:
+      # Time a request may spend on Keycloak; oms-gateway's timeout must be longer.
+      refresh: ${AUTH_REFRESH_BUDGET:PT4S}
+      sign-out: ${AUTH_SIGN_OUT_BUDGET:PT3S}
+  keycloak:
+    # No defaults outside localdev: an empty value stops the startup (KeycloakProperties.validate).
+    base-url: ${KEYCLOAK_BASE_URL:}
+    realm: oms
+    token-client:
+      id: oms-auth
+      secret: ${OMS_AUTH_CLIENT_SECRET:}
+    admin-client:
+      id: oms-auth-admin
+      secret: ${OMS_AUTH_ADMIN_CLIENT_SECRET:}
   logging:
     http:
       # oms-core's request/response logging off: request bodies hold passwords and tokens (ADR 0009). Never turn on.
@@ -78,5 +96,8 @@ logging:
     "[org.apache.tomcat]": INFO
     "[org.apache.catalina]": INFO
     "[org.apache.coyote]": INFO
-    # The JDK HTTP client under the Keycloak calls: FINE logs request headers.
+    # The JDK HTTP clients: HttpURLConnection logs request headers at FINE; java.net.http logs headers when its
+    # logging is switched on. The Keycloak calls use java.net.http (KeycloakHttp).
     "[sun.net.www.protocol.http.HttpURLConnection]": INFO
+    "[jdk.httpclient.HttpClient]": INFO
+    "[jdk.internal.httpclient.debug]": INFO
