@@ -1,0 +1,82 @@
+server:
+  port: 8088
+  shutdown: graceful
+  # Never take the client's address or scheme from X-Forwarded-* headers: the client IP of a sign-in comes only from
+  # the header oms-gateway sets (ADR 0009), and only after the gateway's token is checked.
+  forward-headers-strategy: none
+
+spring:
+  application:
+    name: auth-service
+  # No `profiles.include: core`: oms-core's application-core.yaml turns the API docs on and sets AWS client values, and
+  # this service has neither (ApplicationConfigTest).
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  mvc:
+    # Never log request parameters or headers (passwords and tokens pass through this service).
+    log-request-details: false
+  jackson:
+    parser:
+      # A JSON parse error must not quote the request body (it holds a password or a token).
+      include-source-in-location: false
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+oms:
+  # Service tokens only (ADR 0009, oms-core OmsSecurity, SecurityConfig): /internal/** needs a client-credentials token
+  # with audience oms-auth-internal. There is no /v1 chain: this service has no user endpoint, so /v1 falls into the
+  # deny-all chain. v1-mode stays at its default ENFORCE (validate() only needs a value).
+  security:
+    # No defaults: a missing setting fails the startup (localdev sets the local Keycloak in application-localdev.yaml).
+    issuer-uri: ${OMS_SECURITY_ISSUER_URI}
+    jwk-set-uri: ${OMS_SECURITY_JWK_SET_URI}
+    internal-mode: ENFORCE
+    service-audience: oms-auth-internal
+
+app:
+  logging:
+    http:
+      # oms-core's request/response logging off: request bodies hold passwords and tokens (ADR 0009). Never turn on.
+      enabled: false
+
+management:
+  server:
+    # Actuator only on its own port, never on 8088: SecurityConfig permits health and metrics only for requests that
+    # arrived on this port (ManagementPortRequestMatcher). Not authenticated: keep 9088 off the public network.
+    port: ${MANAGEMENT_SERVER_PORT:9088}
+  endpoints:
+    web:
+      exposure:
+        # Exposing another endpoint also needs a SecurityConfig change (only health and metrics are permitted).
+        include: health,metrics
+
+logging:
+  pattern:
+    # MDC (requestId ...) in front of every line; see oms-core MdcKeys.
+    correlation: "[%X] "
+  # Pinned at INFO whatever the root level (ADR 0009: passwords and tokens pass through). Never lower one of them;
+  # ApplicationConfigTest checks each pin; PR 1a's SecretLoggingTest will run the service with the root at DEBUG and
+  # TRACE to prove they hold.
+  level:
+    root: INFO
+    # RestClient / RestTemplate: DEBUG logs request bodies (the form with the password or refresh token).
+    "[org.springframework.web.client]": INFO
+    # Message converters and handler methods: DEBUG logs the read and written bodies.
+    "[org.springframework.web.servlet.mvc.method.annotation]": INFO
+    # Exception resolver: DEBUG logs the resolved exception's message (a parse error can quote input).
+    "[org.springframework.web.servlet.mvc.method.annotation.ExceptionHandlerExceptionResolver]": INFO
+    # Codecs and HTTP message converters: DEBUG/TRACE log the encoded and decoded values.
+    "[org.springframework.http]": INFO
+    "[org.springframework.web.HttpLogging]": INFO
+    # Handler method invocation: TRACE logs the argument values.
+    "[org.springframework.web.method.HandlerMethod]": INFO
+    # Tomcat: DEBUG logs headers and request lines (Authorization, X-Oms-Client-Ip).
+    "[org.apache.tomcat]": INFO
+    "[org.apache.catalina]": INFO
+    "[org.apache.coyote]": INFO
+    # The JDK HTTP client under the Keycloak calls: FINE logs request headers.
+    "[sun.net.www.protocol.http.HttpURLConnection]": INFO

@@ -1,0 +1,5 @@
+oms:
+  security:
+    # The local Keycloak of the development repo (port 8180, realm oms).
+    issuer-uri: http://localhost:8180/realms/oms
+    jwk-set-uri: http://localhost:8180/realms/oms/protocol/openid-connect/certs

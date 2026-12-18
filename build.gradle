@@ -1,0 +1,107 @@
+plugins {
+	id 'java'
+	id 'org.springframework.boot' version '3.2.3'
+	id 'io.spring.dependency-management' version '1.1.4'
+}
+
+group = 'com.dotran.oms'
+version = '0.0.1-SNAPSHOT'
+
+java {
+	toolchain {
+		languageVersion = JavaLanguageVersion.of(17)
+	}
+}
+
+repositories {
+	mavenCentral()
+	// oms-core comes only from GitHub Packages, and GitHub Packages serves only oms-core (ADR 0005).
+	// Credentials are optional: a local build with ../oms-core uses the composite build and never asks this repository.
+	exclusiveContent {
+		forRepository {
+			maven {
+				name = 'GitHubPackages'
+				url = uri('https://maven.pkg.github.com/domt97/oms-core')
+				def gprUser = providers.gradleProperty('gpr.user').orElse(providers.environmentVariable('GITHUB_ACTOR')).getOrNull()
+				def gprKey = providers.gradleProperty('gpr.key').orElse(providers.environmentVariable('GITHUB_TOKEN')).getOrNull()
+				if (gprUser && gprKey) {
+					credentials {
+						username = gprUser
+						password = gprKey
+					}
+				}
+			}
+		}
+		filter {
+			includeGroup 'com.dotran.oms'
+		}
+	}
+}
+
+dependencies {
+
+	// No database (ADR 0009): oms-core's JPA starter is left out, so no DataSource, Hibernate or Hikari is ever built.
+	implementation("com.dotran.oms:oms-core:${coreVersion}") {
+		exclude group: 'org.springframework.boot', module: 'spring-boot-starter-data-jpa'
+	}
+
+	implementation 'org.springframework.boot:spring-boot-starter-web'
+	// No spring-boot-starter-validation: every request body of this service carries a secret, and a Bean Validation
+	// failure logs the rejected value (sa-api-design rule 4, exception for secrets). Values are checked by the domain.
+	// Health and metrics on the management port only (SecurityConfig).
+	implementation 'org.springframework.boot:spring-boot-starter-actuator'
+	// Service tokens on /internal (ADR 0009): oms-core OmsSecurity builds the chains on Spring Security's resource server.
+	implementation 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
+	implementation "org.springframework.boot:spring-boot-configuration-processor"
+	implementation 'org.projectlombok:lombok'
+
+	// Only for @Hidden on the internal controllers; the API docs are off (application.yaml).
+	implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:2.3.0")
+
+	annotationProcessor 'org.projectlombok:lombok'
+	annotationProcessor "org.springframework.boot:spring-boot-configuration-processor"
+
+	testImplementation 'org.springframework.boot:spring-boot-starter-test'
+	testImplementation 'org.springframework.security:spring-security-test'
+	testCompileOnly 'org.projectlombok:lombok'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+	testAnnotationProcessor 'org.projectlombok:lombok'
+}
+
+tasks.named('test') {
+	useJUnitPlatform()
+}
+
+// Testcontainers 1.21.4 works with recent Docker Engine releases; the Boot 3.2.3 BOM would pick 1.19.x.
+ext['testcontainers.version'] = '1.21.4'
+
+// Integration tests: the real servers (ports), later a Keycloak and a Redis container (Testcontainers).
+// Run with ./gradlew integrationTest; not part of `test` or `check`. CI runs them in the job "Integration tests".
+testing {
+	suites {
+		integrationTest(JvmTestSuite) {
+			useJUnitJupiter()
+			dependencies {
+				implementation project()
+				implementation 'org.springframework.boot:spring-boot-starter-test'
+				implementation 'org.springframework.security:spring-security-test'
+				implementation 'org.testcontainers:junit-jupiter'
+				compileOnly 'org.projectlombok:lombok'
+				annotationProcessor 'org.projectlombok:lombok'
+				runtimeOnly 'org.junit.platform:junit-platform-launcher'
+			}
+			targets {
+				all {
+					testTask.configure {
+						shouldRunAfter(test)
+					}
+				}
+			}
+		}
+	}
+}
+
+configurations {
+	integrationTestImplementation.extendsFrom implementation
+	integrationTestRuntimeOnly.extendsFrom runtimeOnly
+}
