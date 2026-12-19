@@ -32,7 +32,8 @@ class ApplicationConfigTest {
             "org.apache.coyote",
             "sun.net.www.protocol.http.HttpURLConnection",
             "jdk.httpclient.HttpClient",
-            "jdk.internal.httpclient.debug"
+            "jdk.internal.httpclient.debug",
+            "io.lettuce.core"
     };
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
@@ -96,6 +97,35 @@ class ApplicationConfigTest {
             assertThat(env.getProperty("app.logging.http.enabled")).isEqualTo("false");
             assertThat(env.getProperty("springdoc.api-docs.enabled")).isEqualTo("false");
             assertThat(env.getProperty("oms.security.issuer-uri")).isEqualTo("http://localhost:8180/realms/oms");
+        });
+    }
+
+    @Test
+    @DisplayName("sign-in: budget 5 s, floor 1 s, check margin 0.1 s, Tomcat thread metrics; limiter 5 per 15 min, key secret without a default")
+    void signIn() {
+        runner.run(context -> {
+            Environment env = context.getEnvironment();
+            assertThat(env.getProperty("app.auth.budget.sign-in")).isEqualTo("PT5S");
+            assertThat(env.getProperty("app.auth.sign-in.floor")).isEqualTo("PT1S");
+            assertThat(env.getProperty("app.auth.sign-in.check-margin")).isEqualTo("PT0.1S");
+            assertThat(env.getProperty("server.tomcat.mbeanregistry.enabled")).isEqualTo("true");
+            assertThat(env.getProperty("app.limiter.max-attempts")).isEqualTo("5");
+            assertThat(env.getProperty("app.limiter.window")).isEqualTo("PT15M");
+            assertThat(env.getProperty("app.limiter.key-secret")).isEmpty();
+        });
+        runner.withPropertyValues("spring.profiles.active=localdev").run(context ->
+                assertThat(context.getEnvironment().getProperty("app.limiter.key-secret")).hasSizeGreaterThanOrEqualTo(32));
+    }
+
+    @Test
+    @DisplayName("Redis: short timeouts, no repositories, no health check (the counter fails open)")
+    void redis() {
+        runner.run(context -> {
+            Environment env = context.getEnvironment();
+            assertThat(env.getProperty("spring.data.redis.timeout")).isEqualTo("200ms");
+            assertThat(env.getProperty("spring.data.redis.connect-timeout")).isEqualTo("500ms");
+            assertThat(env.getProperty("spring.data.redis.repositories.enabled")).isEqualTo("false");
+            assertThat(env.getProperty("management.health.redis.enabled")).isEqualTo("false");
         });
     }
 }

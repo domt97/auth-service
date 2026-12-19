@@ -7,12 +7,21 @@ import org.springframework.stereotype.Component;
 
 import java.util.Locale;
 
-/** {@code auth.refresh{outcome}} and {@code auth.sign_out{outcome}}. */
+/**
+ * {@code auth.refresh{outcome}}, {@code auth.sign_out{outcome}}, {@code auth.sign_in{outcome}},
+ * {@code auth.limiter.unavailable}, {@code auth.sign_in.floor_overrun}, {@code auth.session.end.failed},
+ * {@code auth.sign_in.refusal.work{outcome}} (timer, p50/p99).
+ */
 @Component
 public class MicrometerAuthMetrics implements AuthMetrics {
 
     static final String REFRESH = "auth.refresh";
     static final String SIGN_OUT = "auth.sign_out";
+    static final String SIGN_IN = "auth.sign_in";
+    static final String LIMITER_UNAVAILABLE = "auth.limiter.unavailable";
+    static final String FLOOR_OVERRUN = "auth.sign_in.floor_overrun";
+    static final String SESSION_END_FAILED = "auth.session.end.failed";
+    static final String REFUSAL_WORK = "auth.sign_in.refusal.work";
 
     private final MeterRegistry registry;
 
@@ -28,6 +37,35 @@ public class MicrometerAuthMetrics implements AuthMetrics {
     @Override
     public void signOut(Outcome outcome) {
         count(SIGN_OUT, outcome);
+    }
+
+    @Override
+    public void signIn(SignInOutcome outcome) {
+        Counter.builder(SIGN_IN).tag("outcome", outcome.name().toLowerCase(Locale.ROOT)).register(registry).increment();
+    }
+
+    @Override
+    public void limiterUnavailable() {
+        registry.counter(LIMITER_UNAVAILABLE).increment();
+    }
+
+    @Override
+    public void floorOverrun() {
+        registry.counter(FLOOR_OVERRUN).increment();
+    }
+
+    @Override
+    public void sessionEndFailed() {
+        registry.counter(SESSION_END_FAILED).increment();
+    }
+
+    @Override
+    public void refusalWork(SignInOutcome outcome, java.time.Duration work) {
+        io.micrometer.core.instrument.Timer.builder(REFUSAL_WORK)
+                .tag("outcome", outcome.name().toLowerCase(Locale.ROOT))
+                .publishPercentiles(0.5, 0.99)
+                .description("Time a refused sign-in took before the floor padded it")
+                .register(registry).record(work);
     }
 
     private void count(String name, Outcome outcome) {

@@ -3,15 +3,18 @@ package com.dotran.oms.auth.application;
 import java.time.Duration;
 
 /**
- * The time each use case may spend on Keycloak, from the gateway's request to the answer (sign-in 5 s arrives in PR 1b).
- * The gateway's own timeout must be longer.
+ * The time each use case may spend on Keycloak, from the gateway's request to the answer. The gateway's own timeout
+ * must be longer. Sign-in's account check ends by its floor; the grant may use the whole sign-in budget.
  */
-public record AuthBudgets(Duration refresh, Duration signOut) {
+public record AuthBudgets(Duration refresh, Duration signOut, Duration signIn) {
 
     public AuthBudgets {
-        if (refresh == null || refresh.isNegative() || refresh.isZero()
-                || signOut == null || signOut.isNegative() || signOut.isZero()) {
+        if (!positive(refresh) || !positive(signOut) || !positive(signIn)) {
             throw new IllegalArgumentException("budgets must be positive");
         }
+    }
+
+    private static boolean positive(Duration d) {
+        return d != null && !d.isNegative() && !d.isZero();
     }
 }

@@ -1,7 +1,9 @@
 package com.dotran.oms.auth.infrastructure.rest;
 
 import com.dotran.oms.auth.application.exception.IdentityProviderUnavailableException;
+import com.dotran.oms.auth.application.exception.RateLimitedException;
 import com.dotran.oms.auth.application.exception.SessionEndedException;
+import com.dotran.oms.auth.application.exception.SignInRefusedException;
 import com.dotran.oms.auth.domain.exception.InvalidInputException;
 import com.dotran.oms.core.rest.ErrorResponse;
 import com.dotran.oms.core.rest.GlobalExceptionHandler;
@@ -30,6 +32,8 @@ import java.time.Instant;
  * <ul>
  *   <li>400 VALIDATION: a missing, blank or too long value, or an unreadable body (fixed message, nothing echoed);</li>
  *   <li>401 SESSION_ENDED: Keycloak answered {@code invalid_grant} to a refresh;</li>
+ *   <li>401 INVALID_CREDENTIALS: every refused sign-in, one body whatever the reason;</li>
+ *   <li>429 RATE_LIMITED + Retry-After: too many sign-ins for one (handle, address);</li>
  *   <li>503 AUTH_UNAVAILABLE + Retry-After: Keycloak unavailable, misconfigured, or the breaker open.</li>
  * </ul>
  */
@@ -40,6 +44,8 @@ public class AuthExceptionHandler extends GlobalExceptionHandler {
     static final String VALIDATION = "VALIDATION";
     static final String SESSION_ENDED = "SESSION_ENDED";
     static final String AUTH_UNAVAILABLE = "AUTH_UNAVAILABLE";
+    static final String INVALID_CREDENTIALS = "INVALID_CREDENTIALS";
+    static final String RATE_LIMITED = "RATE_LIMITED";
 
     @ExceptionHandler(InvalidInputException.class)
     public ResponseEntity<ErrorResponse> invalidInput(InvalidInputException ex, HttpServletRequest request) {
@@ -50,6 +56,18 @@ public class AuthExceptionHandler extends GlobalExceptionHandler {
     @ExceptionHandler(SessionEndedException.class)
     public ResponseEntity<ErrorResponse> sessionEnded(SessionEndedException ex, HttpServletRequest request) {
         return body(HttpStatus.UNAUTHORIZED, SESSION_ENDED, "Session ended", request.getRequestURI(), null);
+    }
+
+    @ExceptionHandler(SignInRefusedException.class)
+    public ResponseEntity<ErrorResponse> signInRefused(SignInRefusedException ex, HttpServletRequest request) {
+        return body(HttpStatus.UNAUTHORIZED, INVALID_CREDENTIALS, "Invalid username or password",
+                request.getRequestURI(), null);
+    }
+
+    @ExceptionHandler(RateLimitedException.class)
+    public ResponseEntity<ErrorResponse> rateLimited(RateLimitedException ex, HttpServletRequest request) {
+        return body(HttpStatus.TOO_MANY_REQUESTS, RATE_LIMITED, "Too many sign-in attempts, try again later",
+                request.getRequestURI(), ex.retryAfter());
     }
 
     @ExceptionHandler(IdentityProviderUnavailableException.class)

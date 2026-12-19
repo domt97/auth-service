@@ -33,6 +33,12 @@ import java.util.concurrent.atomic.AtomicReference;
 class AdminTokenHolder {
 
     static final String OP = "admin_token";
+    /**
+     * The held token counts as expired this long before Keycloak's expiry (at most half its lifetime): the expiry is
+     * counted from when the answer arrived, and a token Keycloak already rejects would turn a correct staff password
+     * into a refusal (review of PR 1b, round 1).
+     */
+    static final long EXPIRY_SKEW_SECONDS = 10;
     private static final Duration FETCH_BUDGET = Duration.ofSeconds(3);
 
     private record Held(String value, Instant expiresAt) {
@@ -124,7 +130,9 @@ class AdminTokenHolder {
         Kind kind = errors.token(response);
         Optional<AdminToken> token = kind == Kind.OK ? parser.adminToken(response.body()) : Optional.empty();
         if (token.isPresent()) {
-            held.set(new Held(token.get().value(), clock.instant().plusSeconds(token.get().expiresIn())));
+            long lifetime = token.get().expiresIn();
+            long skew = Math.min(EXPIRY_SKEW_SECONDS, lifetime / 2);
+            held.set(new Held(token.get().value(), clock.instant().plusSeconds(lifetime - skew)));
             metrics.call(OP, "ok");
             return true;
         }

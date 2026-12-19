@@ -65,14 +65,14 @@ class AdminTokenHolderTest {
     }
 
     @Test
-    @DisplayName("a held token is not fetched again until 30 s before it expires")
+    @DisplayName("a held token counts as expiring 10 s early and is not fetched again until 30 s before that")
     void refreshAhead() {
         holder.tick();
-        clock.advance(Duration.ofSeconds(260));
+        clock.advance(Duration.ofSeconds(250));
         holder.tick();
         assertThat(fetches.get()).isEqualTo(1);
         next.set("adm-2");
-        clock.advance(Duration.ofSeconds(10)); // 270 s: 30 s left
+        clock.advance(Duration.ofSeconds(10)); // 260 s: 30 s left of the skewed 290 s
         holder.tick();
         assertThat(fetches.get()).isEqualTo(2);
         assertThat(holder.current()).contains("adm-2");
@@ -131,5 +131,15 @@ class AdminTokenHolderTest {
         int before = fetches.get();
         holder.tick();
         assertThat(fetches.get()).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("expiry skew: 10 s, or half of a short lifetime")
+    void skew() {
+        holder.tick();
+        clock.advance(Duration.ofSeconds(289));
+        assertThat(holder.current()).contains("adm-1");
+        clock.advance(Duration.ofSeconds(1));
+        assertThat(holder.current()).isEmpty();
     }
 }

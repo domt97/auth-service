@@ -1,10 +1,16 @@
 package com.dotran.oms.auth.infrastructure.rest;
 
 import com.dotran.oms.auth.application.exception.IdentityProviderUnavailableException;
+import com.dotran.oms.auth.application.exception.RateLimitedException;
+import com.dotran.oms.auth.application.exception.SignInRefusedException;
 import com.dotran.oms.auth.application.exception.SessionEndedException;
 import com.dotran.oms.auth.application.port.in.RefreshSessionUseCase;
+import com.dotran.oms.auth.application.port.in.SignInUseCase;
 import com.dotran.oms.auth.application.port.in.SignOutUseCase;
 import com.dotran.oms.auth.domain.model.AccessToken;
+import com.dotran.oms.auth.domain.model.ClientIp;
+import com.dotran.oms.auth.domain.model.Handle;
+import com.dotran.oms.auth.domain.model.Password;
 import com.dotran.oms.auth.domain.model.RefreshToken;
 import com.dotran.oms.auth.domain.model.TokenGrant;
 import com.dotran.oms.auth.infrastructure.security.SecurityConfig;
@@ -28,6 +34,7 @@ import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -55,9 +62,13 @@ class AuthControllerSliceTest {
     private static final String REFRESH = "/internal/v1/auth/refreshes";
     private static final String SIGN_OUT = "/internal/v1/auth/sign-outs";
     private static final String SECRET = "rt-SECRET-4711";
+    private static final String SIGN_IN = "/internal/v1/auth/sign-ins";
+    private static final String PASSWORD = "pw-SECRET-0815";
 
     @Autowired
     private MockMvc mvc;
+    @MockBean
+    private SignInUseCase signIn;
     @MockBean
     private RefreshSessionUseCase refresh;
     @MockBean
@@ -193,5 +204,91 @@ class AuthControllerSliceTest {
         doThrow(new IdentityProviderUnavailableException("X", Duration.ofSeconds(5))).when(signOut).signOut(any());
         mvc.perform(json(post(SIGN_OUT), body(SECRET)).with(client("oms-gateway")))
                 .andExpect(status().isServiceUnavailable()).andExpect(header().string("Retry-After", "5"));
+    }
+
+    private static String credentials(String username, String password) {
+        return "{\"username\":\"" + username + "\",\"password\":\"" + password + "\"}";
+    }
+
+    private MockHttpServletRequestBuilder signInRequest(String body, String ip) {
+        MockHttpServletRequestBuilder b = json(post(SIGN_IN), body);
+        return ip == null ? b : b.header("X-Oms-Client-Ip", ip);
+    }
+
+    @Test
+    @DisplayName("sign-in: 200 with userId, displayName, tokens; the parsed handle, password and address go to the use case")
+    void signInOk() throws Exception {
+        when(signIn.signIn(eq(Handle.parse("owner")), any(), eq(ClientIp.parse("203.0.113.7"))))
+                .thenReturn(new TokenGrant(UserId.of("user-1"), "owner", AccessToken.of("at-1"), 300,
+                        RefreshToken.of("rt-2"), 2100));
+        mvc.perform(signInRequest(credentials("Owner", PASSWORD), "203.0.113.7").with(client("oms-gateway")))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.userId").value("user-1"))
+                .andExpect(jsonPath("$.displayName").value("owner"))
+                .andExpect(jsonPath("$.accessToken").value("at-1"))
+                .andExpect(jsonPath("$.refreshToken").value("rt-2"))
+                .andExpect(jsonPath("$.accessExpiresIn").value(300))
+                .andExpect(jsonPath("$.refreshExpiresIn").value(2100));
+    }
+
+    @Test
+    @DisplayName("sign-in: address header missing or invalid → 400 VALIDATION (never remoteAddr); bad handle or password → 400; nothing echoed")
+    void signInValidation() throws Exception {
+        for (String ip : new String[]{null, "", "cafe", "999.1.1.1", "203.0.113.7, 10.0.0.1"}) {
+            String response = mvc.perform(signInRequest(credentials("owner", PASSWORD), ip).with(client("oms-gateway")))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION"))
+                    .andExpect(jsonPath("$.error").value("clientIp is invalid"))
+                    .andReturn().getResponse().getContentAsString();
+            assertThat(response).doesNotContain(PASSWORD);
+        }
+        mvc.perform(signInRequest(credentials("ow ner", PASSWORD), "203.0.113.7").with(client("oms-gateway")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("username is invalid"));
+        mvc.perform(signInRequest("{\"username\":\"owner\"}", "203.0.113.7").with(client("oms-gateway")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("password is invalid"));
+        String malformed = mvc.perform(signInRequest("{\"username\":\"owner\",\"password\":\"" + PASSWORD,
+                        "203.0.113.7").with(client("oms-gateway")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("Malformed request body"))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(malformed).doesNotContain(PASSWORD);
+        verifyNoInteractions(signIn);
+    }
+
+    @Test
+    @DisplayName("sign-in: refused → 401 INVALID_CREDENTIALS, one fixed body; rate limited → 429 RATE_LIMITED + Retry-After; unavailable → 503")
+    void signInErrors() throws Exception {
+        when(signIn.signIn(any(), any(), any())).thenThrow(new SignInRefusedException());
+        mvc.perform(signInRequest(credentials("owner", PASSWORD), "203.0.113.7").with(client("oms-gateway")))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("INVALID_CREDENTIALS"))
+                .andExpect(jsonPath("$.error").value("Invalid username or password"))
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.path").value(SIGN_IN))
+                .andExpect(header().doesNotExist("Retry-After"))
+                .andExpect(header().string("Cache-Control", "no-store"));
+        doThrow(new RateLimitedException(Duration.ofMillis(839_001))).when(signIn).signIn(any(), any(), any());
+        mvc.perform(signInRequest(credentials("owner", PASSWORD), "203.0.113.7").with(client("oms-gateway")))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code").value("RATE_LIMITED"))
+                .andExpect(jsonPath("$.error").value("Too many sign-in attempts, try again later"))
+                .andExpect(header().string("Retry-After", "840"));
+        doThrow(new IdentityProviderUnavailableException("X", Duration.ofSeconds(5))).when(signIn).signIn(any(), any(), any());
+        mvc.perform(signInRequest(credentials("owner", PASSWORD), "203.0.113.7").with(client("oms-gateway")))
+                .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("AUTH_UNAVAILABLE"))
+                .andExpect(header().string("Retry-After", "5"));
+    }
+
+    @Test
+    @DisplayName("sign-in: only the gateway (no token 401, another azp 403), 415 and 413 as for every endpoint")
+    void signInGuarded() throws Exception {
+        mvc.perform(signInRequest(credentials("owner", PASSWORD), "203.0.113.7")).andExpect(status().isUnauthorized());
+        mvc.perform(signInRequest(credentials("owner", PASSWORD), "203.0.113.7").with(client("oms-auth")))
+                .andExpect(status().isForbidden());
+        mvc.perform(post(SIGN_IN).contentType(MediaType.APPLICATION_FORM_URLENCODED).header("X-Oms-Client-Ip", "1.2.3.4")
+                .content("username=owner&password=" + PASSWORD).with(client("oms-gateway")))
+                .andExpect(status().isUnsupportedMediaType());
+        mvc.perform(signInRequest(credentials("owner", "p".repeat(5000)), "203.0.113.7").with(client("oms-gateway")))
+                .andExpect(status().isPayloadTooLarge());
+        verifyNoInteractions(signIn);
     }
 }

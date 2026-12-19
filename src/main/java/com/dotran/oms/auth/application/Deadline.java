@@ -31,4 +31,14 @@ public final class Deadline {
     public boolean isOver() {
         return remaining().isZero();
     }
+
+    /**
+     * This deadline, or {@code by} when that is earlier (never before now). Sign-in ends the account read by the end of
+     * its floor, so a slow admin API cannot make a refused correct password answer later than a wrong one.
+     */
+    public Deadline endingBy(Instant by) {
+        Instant earlier = by.isBefore(end) ? by : end;
+        Instant now = clock.instant();
+        return new Deadline(clock, earlier.isBefore(now) ? now : earlier);
+    }
 }

@@ -54,10 +54,24 @@ abstract class SecretLoggingTestBase {
     static final String RT_MALFORMED = "RTMALFORMED-SECRET-3m4n";
     static final String RT_CHUNKED = "RTCHUNKED-SECRET-5o6p";
     static final String RT_SIGN_OUT = "RTSIGNOUT-SECRET-7q8r";
+    static final String RT_NOT_STAFF = "RTNOTSTAFF-SECRET-9s0t";
+    static final String LIMITER_KEY = "LIMITERKEYSECRET-0123456789abcdefghij";
+    static final String USER_NOT_STAFF = "6f1c2d3e-0000-4000-8000-0000000000b2";
+    static final String H_OK = "slhandle.ok7";
+    static final String H_WRONG = "slhandle.wrong7";
+    static final String H_FAIL = "slhandle.fail7";
+    static final String H_NOT_STAFF = "slhandle.outside7";
+    static final String PW_OK = "PWOK-SECRET-a1s2";
+    static final String PW_WRONG = "PWWRONG-SECRET-d3f4";
+    static final String PW_FAIL = "PWFAIL-SECRET-g5h6";
+    static final String PW_NOT_STAFF = "PWNOTSTAFF-SECRET-j7k8";
+    static final String PW_MALFORMED = "PWMALFORMED-SECRET-l9z0";
+    static final String CLIENT_IP = "198.51.100.173";
 
     static final StubHttpServer KEYCLOAK;
     static final RSAKey KEY;
     static final String ACCESS_TOKEN;
+    static final String ACCESS_NOT_STAFF;
     static final String GATEWAY_TOKEN;
     static final String WRONG_AZP_TOKEN;
 
@@ -67,12 +81,28 @@ abstract class SecretLoggingTestBase {
             KEYCLOAK = new StubHttpServer();
             String issuer = KEYCLOAK.uri() + "/realms/oms";
             ACCESS_TOKEN = sign(issuer, "oms-auth", USER, "oms-api");
+            ACCESS_NOT_STAFF = sign(issuer, "oms-auth", USER_NOT_STAFF, "oms-api");
+            String grantOk = "{\"access_token\":\"" + ACCESS_TOKEN + "\",\"expires_in\":300,"
+                    + "\"refresh_token\":\"" + RT_NEW + "\",\"refresh_expires_in\":2100}";
+            String grantNotStaff = "{\"access_token\":\"" + ACCESS_NOT_STAFF + "\",\"expires_in\":300,"
+                    + "\"refresh_token\":\"" + RT_NOT_STAFF + "\",\"refresh_expires_in\":2100}";
             GATEWAY_TOKEN = sign(issuer, "oms-gateway", UUID.randomUUID().toString(), "oms-auth-internal");
             WRONG_AZP_TOKEN = sign(issuer, "oms-auth", UUID.randomUUID().toString(), "oms-auth-internal");
             String jwks = new JWKSet(KEY.toPublicJWK()).toString();
             KEYCLOAK.on("/realms/oms/protocol/openid-connect/certs", (ex, b) -> StubHttpServer.respond(ex, 200, jwks));
             KEYCLOAK.on("/realms/oms/protocol/openid-connect/token", (ex, body) -> {
-                if (body.contains("grant_type=client_credentials")) {
+                if (body.contains("grant_type=password")) {
+                    if (body.contains(PW_OK)) {
+                        StubHttpServer.respond(ex, 200, grantOk);
+                    } else if (body.contains(PW_NOT_STAFF)) {
+                        StubHttpServer.respond(ex, 200, grantNotStaff);
+                    } else if (body.contains(PW_FAIL)) {
+                        StubHttpServer.respond(ex, 500, "{\"error\":\"unknown_error " + H_FAIL + "\"}");
+                    } else {
+                        StubHttpServer.respond(ex, 400, "{\"error\":\"invalid_grant\",\"error_description\":"
+                                + "\"Invalid user credentials " + H_WRONG + "\"}");
+                    }
+                } else if (body.contains("grant_type=client_credentials")) {
                     StubHttpServer.respond(ex, 200, "{\"access_token\":\"" + ADMIN_TOKEN + "\",\"expires_in\":300}");
                 } else if (body.contains(RT_OK)) {
                     StubHttpServer.respond(ex, 200, "{\"access_token\":\"" + ACCESS_TOKEN + "\",\"expires_in\":300,"
@@ -85,6 +115,12 @@ abstract class SecretLoggingTestBase {
                 }
             });
             KEYCLOAK.on("/realms/oms/protocol/openid-connect/logout", (ex, b) -> StubHttpServer.respond(ex, 204, ""));
+            KEYCLOAK.on("/admin/realms/oms/users/" + USER, (ex, b) -> StubHttpServer.respond(ex, 200,
+                    "{\"id\":\"" + USER + "\",\"username\":\"" + H_OK + "\"}"));
+            KEYCLOAK.on("/admin/realms/oms/users/" + USER + "/role-mappings/realm/composite",
+                    (ex, b) -> StubHttpServer.respond(ex, 200, "[{\"name\":\"default-roles-oms\"}]"));
+            KEYCLOAK.on("/admin/realms/oms/users/" + USER_NOT_STAFF, (ex, b) -> StubHttpServer.respond(ex, 403,
+                    "{\"error\":\"HTTP 403 Forbidden\"}"));
         } catch (Exception e) {
             throw new ExceptionInInitializerError(e);
         }
@@ -104,6 +140,10 @@ abstract class SecretLoggingTestBase {
         registry.add("app.keycloak.base-url", () -> KEYCLOAK.uri().toString());
         registry.add("app.keycloak.token-client.secret", () -> TOKEN_SECRET);
         registry.add("app.keycloak.admin-client.secret", () -> ADMIN_SECRET);
+        registry.add("app.limiter.key-secret", () -> LIMITER_KEY);
+        // Nothing listens on port 1: the counter fails open (its WARN is part of the run)
+        registry.add("spring.data.redis.port", () -> "1");
+        registry.add("app.auth.sign-in.floor", () -> "PT0.4S");
         registry.add("oms.security.issuer-uri", () -> KEYCLOAK.uri() + "/realms/oms");
         registry.add("oms.security.jwk-set-uri", () -> KEYCLOAK.uri() + "/realms/oms/protocol/openid-connect/certs");
     }
@@ -124,6 +164,18 @@ abstract class SecretLoggingTestBase {
         return http.send(b.build(), HttpResponse.BodyHandlers.ofString());
     }
 
+    private HttpResponse<String> signIn(String handle, String password, String ip) throws Exception {
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/internal/v1/auth/sign-ins"))
+                .timeout(Duration.ofSeconds(10)).header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + GATEWAY_TOKEN)
+                .POST(HttpRequest.BodyPublishers.ofString("{\"username\":\"" + handle + "\",\"password\":\""
+                        + password + "\"}"));
+        if (ip != null) {
+            b.header("X-Oms-Client-Ip", ip);
+        }
+        return http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
     private HttpResponse<String> refresh(String token, String json) throws Exception {
         return post("/internal/v1/auth/refreshes", token, "application/json", HttpRequest.BodyPublishers.ofString(json));
     }
@@ -133,22 +185,46 @@ abstract class SecretLoggingTestBase {
     }
 
     @Test
-    @DisplayName("real traffic (ok, ended, Keycloak 500, wrong azp, no token, malformed, form, chunked over 4 KB, sign-out): no secret in any line of the run, startup included")
+    @DisplayName("real traffic (sign-in ok, wrong, Keycloak 500, not staff, no address, malformed; refresh ok, ended, Keycloak 500, wrong azp, no token, malformed, form, chunked over 4 KB; sign-out): no secret, handle or password in any line, the address only in audit lines")
     void noSecretInAnyLine(CapturedOutput output) throws Exception {
         traffic();
         String all = output.getAll();
         assertThat(all).as("the run was captured").contains("POST /internal/v1/auth/refreshes 200")
-                .contains("POST /internal/v1/auth/refreshes 413").contains("POST /internal/v1/auth/sign-outs 204");
+                .contains("POST /internal/v1/auth/refreshes 413").contains("POST /internal/v1/auth/sign-outs 204")
+                .contains("POST /internal/v1/auth/sign-ins 200").contains("POST /internal/v1/auth/sign-ins 401")
+                .contains("event=SIGN_IN_FAILED reason=NOT_STAFF");
         String accessPayload = ACCESS_TOKEN.split("\\.")[1];
         String gatewaySignature = GATEWAY_TOKEN.substring(GATEWAY_TOKEN.lastIndexOf('.') + 1);
         for (String secret : List.of(TOKEN_SECRET, ADMIN_SECRET, ADMIN_TOKEN, RT_OK, RT_ENDED, RT_FAIL, RT_NEW,
                 RT_MALFORMED, RT_CHUNKED, RT_SIGN_OUT, ACCESS_TOKEN, accessPayload, GATEWAY_TOKEN, gatewaySignature,
-                WRONG_AZP_TOKEN, Base64.getEncoder().encodeToString(TOKEN_SECRET.getBytes(StandardCharsets.UTF_8)))) {
+                WRONG_AZP_TOKEN, Base64.getEncoder().encodeToString(TOKEN_SECRET.getBytes(StandardCharsets.UTF_8)),
+                RT_NOT_STAFF, ACCESS_NOT_STAFF, LIMITER_KEY, H_OK, H_WRONG, H_FAIL, H_NOT_STAFF, PW_OK,
+                PW_WRONG, PW_FAIL, PW_NOT_STAFF, PW_MALFORMED)) {
             assertThat(all).as("a secret in the log").doesNotContain(secret);
+        }
+        for (String line : all.split("\\R")) {
+            if (line.contains(CLIENT_IP)) {
+                assertThat(line).as("the client address outside the audit log").contains(" oms.auth.audit ");
+            }
         }
     }
 
     private void traffic() throws Exception {
+        // the scheduler fetches the admin token right after startup (503 until then), and a cold first request at DEBUG
+        // can overrun the short test floor's account-check window (401 check_unavailable): retry until warm
+        HttpResponse<String> ok = signIn(H_OK, PW_OK, CLIENT_IP);
+        for (int i = 0; i < 50 && ok.statusCode() != 200; i++) {
+            Thread.sleep(100);
+            ok = signIn(H_OK, PW_OK, CLIENT_IP);
+        }
+        assertThat(ok.statusCode()).isEqualTo(200);
+        assertThat(signIn(H_WRONG, PW_WRONG, CLIENT_IP).statusCode()).isEqualTo(401);
+        assertThat(signIn(H_FAIL, PW_FAIL, CLIENT_IP).statusCode()).isEqualTo(401);
+        assertThat(signIn(H_NOT_STAFF, PW_NOT_STAFF, CLIENT_IP).statusCode()).isEqualTo(401);
+        assertThat(signIn(H_OK, PW_OK, null).statusCode()).isEqualTo(400);
+        assertThat(post("/internal/v1/auth/sign-ins", GATEWAY_TOKEN, "application/json",
+                HttpRequest.BodyPublishers.ofString("{\"username\":\"" + H_OK + "\",\"password\":\"" + PW_MALFORMED))
+                .statusCode()).isEqualTo(400);
         assertThat(refresh(GATEWAY_TOKEN, body(RT_OK)).statusCode()).isEqualTo(200);
         assertThat(refresh(GATEWAY_TOKEN, body(RT_ENDED)).statusCode()).isEqualTo(401);
         HttpResponse<String> failed = refresh(GATEWAY_TOKEN, body(RT_FAIL));

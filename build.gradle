@@ -55,6 +55,9 @@ dependencies {
 	implementation "org.springframework.boot:spring-boot-configuration-processor"
 	implementation 'org.projectlombok:lombok'
 
+	// The per-(handle, address) sign-in counter (Lettuce; LimiterConfig). Repositories and the Redis health check are off.
+	implementation 'org.springframework.boot:spring-boot-starter-data-redis'
+
 	// Circuit breakers in front of Keycloak (KeycloakConfig), their states as metrics.
 	implementation 'io.github.resilience4j:resilience4j-circuitbreaker:2.2.0'
 	implementation 'io.github.resilience4j:resilience4j-micrometer:2.2.0'
@@ -67,6 +70,7 @@ dependencies {
 
 	testImplementation 'org.springframework.boot:spring-boot-starter-test'
 	testImplementation 'org.springframework.security:spring-security-test'
+	testImplementation 'org.awaitility:awaitility'
 	testCompileOnly 'org.projectlombok:lombok'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 	testAnnotationProcessor 'org.projectlombok:lombok'
