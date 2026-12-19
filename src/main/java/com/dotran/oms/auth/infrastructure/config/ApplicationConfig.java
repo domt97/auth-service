@@ -43,7 +43,7 @@ public class ApplicationConfig {
 
     /**
      * Ends refused sign-ins' sessions after the answer (SignInService). Small and bounded: a full queue drops the task
-     * (ERROR + {@code auth.session.end.failed}; the session then ends at Keycloak's idle timeout, its refresh token
+     * (WARN + {@code auth.session.end.failed}; the session then ends at Keycloak's idle timeout, its refresh token
      * never left the service). Pending tasks finish on shutdown (at most 5 s). The MDC (request id) is carried over.
      */
     @Bean
