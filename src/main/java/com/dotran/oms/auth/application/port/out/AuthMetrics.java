@@ -8,4 +8,26 @@ public interface AuthMetrics {
     void refresh(Outcome outcome);
 
     void signOut(Outcome outcome);
+
+    enum SignInOutcome {
+        SUCCESS, INVALID, NOT_STAFF, ADMIN, GRANT_UNAVAILABLE, CHECK_UNAVAILABLE, RATE_LIMITED, UNAVAILABLE
+    }
+
+    /** {@code auth.sign_in{outcome}}. */
+    void signIn(SignInOutcome outcome);
+
+    /** {@code auth.limiter.unavailable}: the counter store failed and the sign-in went on without it. */
+    void limiterUnavailable();
+
+    /** {@code auth.sign_in.floor_overrun}: a refused sign-in took longer than the floor (a timing signal). */
+    void floorOverrun();
+
+    /** {@code auth.session.end.failed}: a refused sign-in's session could not be ended. */
+    void sessionEndFailed();
+
+    /**
+     * {@code auth.sign_in.refusal.work{outcome}}: how long a refused sign-in took before the floor padded it (p50, p99).
+     * The floor must stay at least 1.5 x the p99 of the longest outcome.
+     */
+    void refusalWork(SignInOutcome outcome, java.time.Duration work);
 }

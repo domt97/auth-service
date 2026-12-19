@@ -1,7 +1,10 @@
 package com.dotran.oms.auth.infrastructure.keycloak;
 
+import com.dotran.oms.auth.application.AuthBudgets;
+import com.dotran.oms.auth.application.exception.GrantNotSentException;
 import com.dotran.oms.auth.application.port.out.AccountDirectory;
 import com.dotran.oms.auth.application.port.out.IdentityProvider;
+import com.dotran.oms.auth.application.port.out.SignInAvailability;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
@@ -9,6 +12,7 @@ import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.micrometer.tagged.TaggedCircuitBreakerMetrics;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -21,7 +25,8 @@ import java.time.Duration;
  * The Keycloak adapter and its two circuit breakers (resilience4j; count-based window 20, minimum 10 calls, 50 %
  * failures, open 10 s, 3 calls half-open, slow calls not counted):
  * <ul>
- *   <li>{@code keycloak-token}: password grant (PR 1b), refresh and logout. {@code invalid_grant} is a success.</li>
+ *   <li>{@code keycloak-token}: password grant, refresh and logout (not the logout of a refused sign-in).
+ *       {@code invalid_grant} is a success.</li>
  *   <li>{@code keycloak-admin}: only the scheduled admin-token fetches, never a per-request call.</li>
  * </ul>
  * Breaker states are metrics ({@code resilience4j.circuitbreaker.state{name}}).
@@ -35,19 +40,30 @@ public class KeycloakConfig {
     static final String ADMIN_BREAKER = "keycloak-admin";
     static final Duration OPEN_FOR = Duration.ofSeconds(10);
 
-    @Bean
-    CircuitBreakerRegistry keycloakBreakers(MeterRegistry meterRegistry) {
-        CircuitBreakerConfig config = CircuitBreakerConfig.custom()
+    /**
+     * The shipped breaker settings. {@code automaticTransitionFromOpenToHalfOpenEnabled}: sign-in's step 2 only reads
+     * the state and never asks a breaker for permission, so without it an OPEN breaker would stay OPEN (and sign-in at
+     * 503) until a refresh or sign-out happened to ask (review of PR 1b, round 1).
+     */
+    static CircuitBreakerConfig breakerConfig(Duration openFor) {
+        return CircuitBreakerConfig.custom()
                 .slidingWindowType(CircuitBreakerConfig.SlidingWindowType.COUNT_BASED)
                 .slidingWindowSize(20)
                 .minimumNumberOfCalls(10)
                 .failureRateThreshold(50)
-                .waitDurationInOpenState(OPEN_FOR)
+                .waitDurationInOpenState(openFor)
+                .automaticTransitionFromOpenToHalfOpenEnabled(true)
                 .permittedNumberOfCallsInHalfOpenState(3)
                 .slowCallRateThreshold(100)
                 .slowCallDurationThreshold(Duration.ofSeconds(60))
+                // nothing was sent (a NO_TIME_LEFT found inside the breaker): not an outcome of Keycloak's
+                .ignoreExceptions(GrantNotSentException.class)
                 .build();
-        CircuitBreakerRegistry registry = CircuitBreakerRegistry.of(config);
+    }
+
+    @Bean
+    CircuitBreakerRegistry keycloakBreakers(MeterRegistry meterRegistry) {
+        CircuitBreakerRegistry registry = CircuitBreakerRegistry.of(breakerConfig(OPEN_FOR));
         registry.circuitBreaker(TOKEN_BREAKER);
         registry.circuitBreaker(ADMIN_BREAKER);
         TaggedCircuitBreakerMetrics.ofCircuitBreakerRegistry(registry).bindTo(meterRegistry);
@@ -88,5 +104,31 @@ public class KeycloakConfig {
     AccountDirectory keycloakAccountDirectory(KeycloakProperties props, KeycloakHttp http, ObjectMapper json,
                                               AdminTokenHolder holder, KeycloakCallMetrics metrics) {
         return new KeycloakAccountDirectory(props, http, new KeycloakErrorMapper(json), holder, metrics, json);
+    }
+
+    @Bean
+    SignInAvailability keycloakSignInAvailability(KeycloakProperties props, CircuitBreakerRegistry breakers,
+                                                  AdminTokenHolder holder, Clock clock, AuthBudgets budgets,
+                                                  @Value("${app.auth.sign-in.floor:PT1S}") Duration floor,
+                                                  @Value("${app.auth.sign-in.check-margin:PT0.1S}")
+                                                  Duration checkMargin) {
+        requireSignInBudget(budgets.signIn(), floor, checkMargin, props.getMinimumLeft());
+        return new KeycloakSignInAvailability(breakers.circuitBreaker(TOKEN_BREAKER),
+                breakers.circuitBreaker(ADMIN_BREAKER), holder, OPEN_FOR, clock);
+    }
+
+    /**
+     * Checked once at startup (every request starts with the full budget): the sign-in budget holds the minimum for the
+     * grant and the account read, and the floor minus the check margin holds the minimum for the read (otherwise every
+     * account read would be cut and no staff member could sign in).
+     */
+    static void requireSignInBudget(Duration signIn, Duration floor, Duration checkMargin, Duration minimumLeft) {
+        if (signIn.compareTo(minimumLeft.multipliedBy(2)) < 0) {
+            throw new IllegalStateException("app.auth.budget.sign-in is too small for the grant and the account read");
+        }
+        if (floor.minus(checkMargin).compareTo(minimumLeft) < 0) {
+            throw new IllegalStateException("app.auth.sign-in.floor minus app.auth.sign-in.check-margin leaves the "
+                    + "account read less than app.keycloak.minimum-left");
+        }
     }
 }

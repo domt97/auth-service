@@ -35,7 +35,7 @@ class SessionServicesTest {
     private final IdentityProvider idp = mock(IdentityProvider.class);
     private final AuthMetrics metrics = mock(AuthMetrics.class);
     private final MutableClock clock = new MutableClock(Instant.parse("2026-12-18T10:00:00Z"));
-    private final AuthBudgets budgets = new AuthBudgets(Duration.ofSeconds(4), Duration.ofSeconds(3));
+    private final AuthBudgets budgets = new AuthBudgets(Duration.ofSeconds(4), Duration.ofSeconds(3), Duration.ofSeconds(5));
     private final RefreshSessionService refresh = new RefreshSessionService(idp, metrics, budgets, clock);
     private final SignOutService signOut = new SignOutService(idp, metrics, budgets, clock);
     private final RefreshToken token = RefreshToken.of("rt");

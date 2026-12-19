@@ -1,6 +1,10 @@
 server:
   port: 8088
   shutdown: graceful
+  tomcat:
+    # tomcat.threads.busy / .config.max as metrics: each refused sign-in holds a worker thread for the floor (alert).
+    mbeanregistry:
+      enabled: true
   # Never take the client's address or scheme from X-Forwarded-* headers: the client IP of a sign-in comes only from
   # the header oms-gateway sets (ADR 0009), and only after the gateway's token is checked.
   forward-headers-strategy: none
@@ -19,6 +23,16 @@ spring:
     parser:
       # A JSON parse error must not quote the request body (it holds a password or a token).
       include-source-in-location: false
+  data:
+    redis:
+      # The sign-in counter (RedisSignInLimiter). User and password from SPRING_DATA_REDIS_USERNAME and
+      # SPRING_DATA_REDIS_PASSWORD (none locally: open question 75). Short timeouts: a Redis failure fails open.
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 200ms
+      connect-timeout: 500ms
+      repositories:
+        enabled: false
 
 springdoc:
   api-docs:
@@ -46,6 +60,21 @@ app:
       # Time a request may spend on Keycloak; oms-gateway's timeout must be longer.
       refresh: ${AUTH_REFRESH_BUDGET:PT4S}
       sign-out: ${AUTH_SIGN_OUT_BUDGET:PT3S}
+      # The grant may use it all; the account read must end by the floor (minus check-margin).
+      sign-in: ${AUTH_SIGN_IN_BUDGET:PT5S}
+    sign-in:
+      # Every refused sign-in takes at least this long from the start of the request (CredentialFailureFloor). Keep it
+      # at >= 1.5 x the p99 of the longest refused path (auth.sign_in.refusal.work; SignInTimingIT prints it). It also
+      # bounds the account read: a staff member whose grant and read take longer is refused.
+      floor: ${AUTH_SIGN_IN_FLOOR:PT1S}
+      # The account read ends this long before the floor does, so the 401 can be written on time.
+      check-margin: PT0.1S
+  limiter:
+    # HMAC key of the counter's Redis keys: required, >= 32 bytes, no default outside localdev. Rotating it resets
+    # every counter.
+    key-secret: ${OMS_AUTH_LIMITER_KEY:}
+    max-attempts: 5
+    window: PT15M
   keycloak:
     # No defaults outside localdev: an empty value stops the startup (KeycloakProperties.validate).
     base-url: ${KEYCLOAK_BASE_URL:}
@@ -62,6 +91,10 @@ app:
       enabled: false
 
 management:
+  health:
+    redis:
+      # Redis is optional for this service (the counter fails open): its outage must not make the service unhealthy.
+      enabled: false
   server:
     # Actuator only on its own port, never on 8088: SecurityConfig permits health and metrics only for requests that
     # arrived on this port (ManagementPortRequestMatcher). Not authenticated: keep 9088 off the public network.
@@ -77,8 +110,8 @@ logging:
     # MDC (requestId ...) in front of every line; see oms-core MdcKeys.
     correlation: "[%X] "
   # Pinned at INFO whatever the root level (ADR 0009: passwords and tokens pass through). Never lower one of them;
-  # ApplicationConfigTest checks each pin; PR 1a's SecretLoggingTest will run the service with the root at DEBUG and
-  # TRACE to prove they hold.
+  # ApplicationConfigTest checks each pin; SecretLoggingDebugTest and SecretLoggingTraceTest run the service with the
+  # root at DEBUG and TRACE to prove they hold.
   level:
     root: INFO
     # RestClient / RestTemplate: DEBUG logs request bodies (the form with the password or refresh token).
@@ -101,3 +134,5 @@ logging:
     "[sun.net.www.protocol.http.HttpURLConnection]": INFO
     "[jdk.httpclient.HttpClient]": INFO
     "[jdk.internal.httpclient.debug]": INFO
+    # Lettuce: DEBUG/TRACE log the commands with their arguments (the counter's keys).
+    "[io.lettuce.core]": INFO

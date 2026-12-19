@@ -12,3 +12,6 @@ app:
       secret: ${OMS_AUTH_CLIENT_SECRET:local-oms-auth-secret}
     admin-client:
       secret: ${OMS_AUTH_ADMIN_CLIENT_SECRET:local-oms-auth-admin-secret}
+  limiter:
+    # Local only; never used elsewhere (production sets OMS_AUTH_LIMITER_KEY).
+    key-secret: ${OMS_AUTH_LIMITER_KEY:local-only-sign-in-limiter-key-0123456789}

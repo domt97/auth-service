@@ -85,6 +85,7 @@ class KeycloakSessionIT {
         registry.add("app.keycloak.base-url", KeycloakSessionIT::keycloak);
         registry.add("app.keycloak.token-client.secret", () -> "local-oms-auth-secret");
         registry.add("app.keycloak.admin-client.secret", () -> "local-oms-auth-admin-secret");
+        registry.add("app.limiter.key-secret", () -> "it-limiter-key-0123456789abcdefghijkl");
         registry.add("oms.security.issuer-uri", () -> keycloak() + "/realms/oms");
         registry.add("oms.security.jwk-set-uri", () -> keycloak() + "/realms/oms/protocol/openid-connect/certs");
     }

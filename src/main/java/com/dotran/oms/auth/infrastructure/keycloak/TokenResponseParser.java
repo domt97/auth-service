@@ -49,6 +49,18 @@ final class TokenResponseParser {
         }
     }
 
+    /** The refresh token of an answer, when it has a usable one (to end the session of an otherwise unusable answer). */
+    Optional<RefreshToken> refreshToken(byte[] body) {
+        try {
+            JsonNode node = json.readTree(body);
+            String refresh = node == null || !node.isObject() ? null : text(node, "refresh_token");
+            return refresh == null || refresh.length() > RefreshToken.MAX_LENGTH ? Optional.empty()
+                    : Optional.of(RefreshToken.of(refresh));
+        } catch (Exception e) {
+            return Optional.empty();
+        }
+    }
+
     /** The access token and its lifetime in seconds of a client-credentials answer (the admin token). */
     Optional<AdminToken> adminToken(byte[] body) {
         try {

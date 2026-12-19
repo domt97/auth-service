@@ -1,14 +1,31 @@
 package com.dotran.oms.auth.infrastructure.config;
 
 import com.dotran.oms.auth.application.AuthBudgets;
+import com.dotran.oms.auth.application.CredentialFailureFloor;
+import com.dotran.oms.auth.application.port.in.SignInUseCase;
+import com.dotran.oms.auth.application.port.out.AccountDirectory;
+import com.dotran.oms.auth.application.port.out.AuditLog;
+import com.dotran.oms.auth.application.port.out.AuthMetrics;
+import com.dotran.oms.auth.application.port.out.IdentityProvider;
+import com.dotran.oms.auth.application.port.out.SignInAvailability;
+import com.dotran.oms.auth.application.port.out.SignInLimiter;
+import com.dotran.oms.auth.application.service.SignInService;
+import com.dotran.oms.auth.infrastructure.limiter.LimiterProperties;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Map;
 
-/** The clock and the request budgets of the use cases ({@code app.auth.budget.*}). */
+/**
+ * The clock, the request budgets ({@code app.auth.budget.*}) and sign-in with its settings
+ * ({@code app.auth.sign-in.*}: the floor and the margin the account check keeps before its end), and the executor that
+ * ends refused sessions after the answer.
+ */
 @Configuration(proxyBeanMethods = false)
 public class ApplicationConfig {
 
@@ -19,7 +36,55 @@ public class ApplicationConfig {
 
     @Bean
     AuthBudgets authBudgets(@Value("${app.auth.budget.refresh:PT4S}") Duration refresh,
-                            @Value("${app.auth.budget.sign-out:PT3S}") Duration signOut) {
-        return new AuthBudgets(refresh, signOut);
+                            @Value("${app.auth.budget.sign-out:PT3S}") Duration signOut,
+                            @Value("${app.auth.budget.sign-in:PT5S}") Duration signIn) {
+        return new AuthBudgets(refresh, signOut, signIn);
+    }
+
+    /**
+     * Ends refused sign-ins' sessions after the answer (SignInService). Small and bounded: a full queue drops the task
+     * (ERROR + {@code auth.session.end.failed}; the session then ends at Keycloak's idle timeout, its refresh token
+     * never left the service). Pending tasks finish on shutdown (at most 5 s). The MDC (request id) is carried over.
+     */
+    @Bean
+    ThreadPoolTaskExecutor sessionEndExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setThreadNamePrefix("session-end-");
+        executor.setCorePoolSize(2);
+        executor.setMaxPoolSize(2);
+        executor.setQueueCapacity(200);
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(5);
+        executor.setTaskDecorator(task -> {
+            Map<String, String> mdc = MDC.getCopyOfContextMap();
+            return () -> {
+                if (mdc != null) {
+                    MDC.setContextMap(mdc);
+                }
+                try {
+                    task.run();
+                } finally {
+                    MDC.clear();
+                }
+            };
+        });
+        return executor;
+    }
+
+    @Bean
+    CredentialFailureFloor credentialFailureFloor(@Value("${app.auth.sign-in.floor:PT1S}") Duration floor, Clock clock,
+                                                  AuthMetrics metrics) {
+        return new CredentialFailureFloor(floor, clock, d -> Thread.sleep(d.toMillis(), d.toNanosPart() % 1_000_000),
+                metrics);
+    }
+
+    @Bean
+    SignInUseCase signInService(SignInAvailability availability, SignInLimiter limiter, IdentityProvider idp,
+                                AccountDirectory accounts, AuditLog audit, AuthMetrics metrics,
+                                CredentialFailureFloor floor, AuthBudgets budgets, LimiterProperties limits,
+                                @Value("${app.auth.sign-in.check-margin:PT0.1S}") Duration checkMargin,
+                                ThreadPoolTaskExecutor sessionEndExecutor, Clock clock) {
+        return new SignInService(availability, limiter, idp, accounts, audit, metrics, floor, budgets,
+                checkMargin, limits.getMaxAttempts(), sessionEndExecutor, clock);
     }
 }
