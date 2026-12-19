@@ -1,7 +1,7 @@
 name: CI
 
 # Unit tests (JUnit 5 + Mockito, no Docker) on every PR and push to develop/master.
-# Integration tests (real ports; later a Keycloak and Redis container, Docker of the runner) in their own job, not a required check yet.
+# Integration tests (real ports, a Keycloak and a Redis container on the runner's Docker) in their own job, not a required check yet.
 # oms-core is the version pinned in gradle.properties (coreVersion), downloaded from GitHub Packages (ADR 0005):
 # no oms-core checkout here, so the build is exactly what a release builds.
 # core-pin fails while coreVersion is a pre-release (-rc.N): an rc may be used on a PR for feedback, never merged.
