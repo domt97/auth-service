@@ -1,5 +1,12 @@
 package com.dotran.oms.auth.infrastructure.rest;
 
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import com.dotran.oms.auth.domain.exception.InvalidInputException;
+import com.dotran.oms.auth.domain.exception.PasswordPolicyException;
+import com.dotran.oms.auth.application.exception.AdminWriteRefusedException;
+import com.dotran.oms.auth.application.exception.HandleTakenException;
+import com.dotran.oms.auth.application.port.in.SignOutEverywhereUseCase;
+import com.dotran.oms.auth.application.port.in.SignUpUseCase;
 import com.dotran.oms.auth.application.exception.IdentityProviderUnavailableException;
 import com.dotran.oms.auth.application.exception.RateLimitedException;
 import com.dotran.oms.auth.application.exception.SignInRefusedException;
@@ -73,6 +80,10 @@ class AuthControllerSliceTest {
     private RefreshSessionUseCase refresh;
     @MockBean
     private SignOutUseCase signOut;
+    @MockBean
+    private SignUpUseCase signUp;
+    @MockBean
+    private SignOutEverywhereUseCase signOutEverywhere;
 
     private static RequestPostProcessor client(String azp) {
         return SecurityMockMvcRequestPostProcessors.jwt().jwt(j -> {
@@ -270,7 +281,7 @@ class AuthControllerSliceTest {
         mvc.perform(signInRequest(credentials("owner", PASSWORD), "203.0.113.7").with(client("oms-gateway")))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.code").value("RATE_LIMITED"))
-                .andExpect(jsonPath("$.error").value("Too many sign-in attempts, try again later"))
+                .andExpect(jsonPath("$.error").value("Too many attempts, try again later"))
                 .andExpect(header().string("Retry-After", "840"));
         doThrow(new IdentityProviderUnavailableException("X", Duration.ofSeconds(5))).when(signIn).signIn(any(), any(), any());
         mvc.perform(signInRequest(credentials("owner", PASSWORD), "203.0.113.7").with(client("oms-gateway")))
@@ -290,5 +301,78 @@ class AuthControllerSliceTest {
         mvc.perform(signInRequest(credentials("owner", "p".repeat(5000)), "203.0.113.7").with(client("oms-gateway")))
                 .andExpect(status().isPayloadTooLarge());
         verifyNoInteractions(signIn);
+    }
+
+    private static final String SIGN_UP = "/internal/v1/auth/users";
+    private static final String USER = "0b5f3c3e-9d4a-4c1b-8f0e-2a7d6e1c9b10";
+    private static final String SIGN_OUT_EVERYWHERE = "/internal/v1/auth/users/" + USER + "/sessions/sign-out";
+
+    private MockHttpServletRequestBuilder signUpRequest(String body, String ip) {
+        MockHttpServletRequestBuilder b = json(post(SIGN_UP), body);
+        return ip == null ? b : b.header("X-Oms-Client-Ip", ip);
+    }
+
+    @Test
+    @DisplayName("sign-up: 201 {userId}; the raw handle and password and the parsed address go to the use case")
+    void signUpOk() throws Exception {
+        when(signUp.signUp("Owner", PASSWORD, ClientIp.parse("203.0.113.7"))).thenReturn(UserId.of(USER));
+        mvc.perform(signUpRequest(credentials("Owner", PASSWORD), "203.0.113.7").with(client("oms-gateway")))
+                .andExpect(status().isCreated())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.userId").value(USER));
+    }
+
+    @Test
+    @DisplayName("sign-up: address missing → 400 before the use case; 409 HANDLE_TAKEN, 422 PASSWORD_POLICY, 503 (also for a refused admin write); nothing echoed")
+    void signUpErrors() throws Exception {
+        mvc.perform(signUpRequest(credentials("owner", PASSWORD), null).with(client("oms-gateway")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("clientIp is invalid"));
+        verifyNoInteractions(signUp);
+        when(signUp.signUp(any(), any(), any())).thenThrow(new HandleTakenException());
+        String taken = mvc.perform(signUpRequest(credentials("owner", PASSWORD), "203.0.113.7")
+                        .with(client("oms-gateway")))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("HANDLE_TAKEN"))
+                .andExpect(jsonPath("$.error").value("This username is taken"))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(taken).doesNotContain("owner").doesNotContain(PASSWORD);
+        doThrow(new PasswordPolicyException()).when(signUp).signUp(any(), any(), any());
+        mvc.perform(signUpRequest(credentials("owner", PASSWORD), "203.0.113.7").with(client("oms-gateway")))
+                .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("PASSWORD_POLICY"));
+        doThrow(new AdminWriteRefusedException("X", Duration.ofSeconds(5))).when(signUp).signUp(any(), any(), any());
+        mvc.perform(signUpRequest(credentials("owner", PASSWORD), "203.0.113.7").with(client("oms-gateway")))
+                .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("AUTH_UNAVAILABLE"))
+                .andExpect(jsonPath("$.error").value("The service is unavailable, try again later"))
+                .andExpect(header().string("Retry-After", "5"));
+        doThrow(new InvalidInputException("username")).when(signUp).signUp(any(), any(), any());
+        mvc.perform(signUpRequest(credentials("ow ner", PASSWORD), "203.0.113.7").with(client("oms-gateway")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("username is invalid"));
+    }
+
+    @Test
+    @DisplayName("sign out everywhere: 204 with {} ; the path id must be a lower-case UUID (else 400, nothing called); 503")
+    void signOutEverywhere() throws Exception {
+        mvc.perform(json(post(SIGN_OUT_EVERYWHERE), "{}").with(client("oms-gateway"))).andExpect(status().isNoContent());
+        verify(signOutEverywhere).signOutEverywhere(UserId.of(USER));
+        for (String bad : new String[]{"user-1", USER.toUpperCase(), USER + "0", "..%2f.."}) {
+            mvc.perform(json(post("/internal/v1/auth/users/" + bad + "/sessions/sign-out"), "{}")
+                            .with(client("oms-gateway")))
+                    .andExpect(status().is4xxClientError());
+        }
+        mvc.perform(json(post("/internal/v1/auth/users/user-1/sessions/sign-out"), "{}").with(client("oms-gateway")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("userId is invalid"));
+        verifyNoMoreInteractions(signOutEverywhere);
+        doThrow(new IdentityProviderUnavailableException("X", Duration.ofSeconds(5)))
+                .when(signOutEverywhere).signOutEverywhere(any());
+        mvc.perform(json(post(SIGN_OUT_EVERYWHERE), "{}").with(client("oms-gateway")))
+                .andExpect(status().isServiceUnavailable()).andExpect(header().string("Retry-After", "5"));
+    }
+
+    @Test
+    @DisplayName("sign-up and sign out everywhere: only the gateway; not JSON → 415")
+    void accountGuarded() throws Exception {
+        mvc.perform(signUpRequest(credentials("owner", PASSWORD), "203.0.113.7")).andExpect(status().isUnauthorized());
+        mvc.perform(json(post(SIGN_OUT_EVERYWHERE), "{}").with(client("oms-auth"))).andExpect(status().isForbidden());
+        mvc.perform(post(SIGN_OUT_EVERYWHERE).with(client("oms-gateway"))).andExpect(status().isUnsupportedMediaType());
+        verifyNoInteractions(signUp, signOutEverywhere);
     }
 }

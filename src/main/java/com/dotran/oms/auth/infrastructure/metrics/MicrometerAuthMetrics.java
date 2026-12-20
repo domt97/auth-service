@@ -10,7 +10,8 @@ import java.util.Locale;
 /**
  * {@code auth.refresh{outcome}}, {@code auth.sign_out{outcome}}, {@code auth.sign_in{outcome}},
  * {@code auth.limiter.unavailable}, {@code auth.sign_in.floor_overrun}, {@code auth.session.end.failed},
- * {@code auth.sign_in.refusal.work{outcome}} (timer, p50/p99).
+ * {@code auth.sign_in.refusal.work{outcome}} (timer, p50/p99), {@code auth.sign_up{outcome}},
+ * {@code auth.sign_out_everywhere{outcome}}.
  */
 @Component
 public class MicrometerAuthMetrics implements AuthMetrics {
@@ -22,6 +23,8 @@ public class MicrometerAuthMetrics implements AuthMetrics {
     static final String FLOOR_OVERRUN = "auth.sign_in.floor_overrun";
     static final String SESSION_END_FAILED = "auth.session.end.failed";
     static final String REFUSAL_WORK = "auth.sign_in.refusal.work";
+    static final String SIGN_UP = "auth.sign_up";
+    static final String SIGN_OUT_EVERYWHERE = "auth.sign_out_everywhere";
 
     private final MeterRegistry registry;
 
@@ -66,6 +69,20 @@ public class MicrometerAuthMetrics implements AuthMetrics {
                 .publishPercentiles(0.5, 0.99)
                 .description("Time a refused sign-in took before the floor padded it")
                 .register(registry).record(work);
+    }
+
+    @Override
+    public void signUp(SignUpOutcome outcome) {
+        tagged(SIGN_UP, outcome.name());
+    }
+
+    @Override
+    public void signOutEverywhere(SignOutEverywhereOutcome outcome) {
+        tagged(SIGN_OUT_EVERYWHERE, outcome.name());
+    }
+
+    private void tagged(String name, String outcome) {
+        Counter.builder(name).tag("outcome", outcome.toLowerCase(Locale.ROOT)).register(registry).increment();
     }
 
     private void count(String name, Outcome outcome) {

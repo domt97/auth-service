@@ -51,4 +51,26 @@ class KeycloakErrorMapperTest {
     void admin(int status, Kind expected) {
         assertThat(mapper.admin(r(status, "{}"))).isEqualTo(expected);
     }
+
+    @ParameterizedTest(name = "admin write {0} {1} → {2}")
+    @CsvSource(delimiter = '|', value = {
+            "201|''|OK",
+            "204|''|OK",
+            "409|{\"errorMessage\":\"User exists with same username\"}|CONFLICT",
+            "400|{\"error\":\"invalidPasswordMinLengthMessage\",\"error_description\":\"x\"}|PASSWORD_POLICY",
+            "400|{\"error\":\"invalidPasswordHistoryMessage\"}|PASSWORD_POLICY",
+            "400|{\"error\":\"invalidPasswordNotUsernameMessage\"}|PASSWORD_POLICY",
+            "400|{\"errorMessage\":\"invalidPasswordMinLengthMessage\"}|MISCONFIGURED",
+            "400|{\"error\":\"error-invalid-length\"}|MISCONFIGURED",
+            "400|not json|MISCONFIGURED",
+            "401|{}|ADMIN_TOKEN_REFUSED",
+            "403|{}|NOT_VISIBLE",
+            "404|{}|NOT_VISIBLE",
+            "422|{}|MISCONFIGURED",
+            "429|{}|UNAVAILABLE",
+            "500|{}|UNAVAILABLE"
+    })
+    void adminWrite(int status, String body, Kind expected) {
+        assertThat(mapper.adminWrite(r(status, body))).isEqualTo(expected);
+    }
 }

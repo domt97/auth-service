@@ -15,4 +15,11 @@ public interface AuditLog {
 
     /** @param userId set only when the password was correct and the account was refused (NOT_STAFF, ADMIN_ACCOUNT) */
     void signInFailed(SignInReason reason, ClientIp clientIp, UserId userId);
+
+    enum SignUpReason {
+        INVALID_INPUT, HANDLE_TAKEN, PASSWORD_POLICY
+    }
+
+    /** A refused sign-up (BR-USR-12): the reason and the address only. */
+    void signUpRefused(SignUpReason reason, ClientIp clientIp);
 }

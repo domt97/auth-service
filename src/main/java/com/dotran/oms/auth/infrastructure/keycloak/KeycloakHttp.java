@@ -105,6 +105,17 @@ class KeycloakHttp {
         return call(builder, deadline);
     }
 
+    /** An admin write: a JSON body, or none ({@code json} null). */
+    KeycloakResponse postJson(URI uri, String bearer, byte[] json, Deadline deadline) throws KeycloakCallException {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(uri).header("Authorization", "Bearer " + bearer);
+        if (json == null) {
+            builder.POST(HttpRequest.BodyPublishers.noBody());
+        } else {
+            builder.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofByteArray(json));
+        }
+        return call(builder, deadline);
+    }
+
     private KeycloakResponse call(HttpRequest.Builder builder, Deadline deadline) throws KeycloakCallException {
         Duration left = deadline.remaining();
         if (left.compareTo(minimumLeft) < 0) {
@@ -125,7 +136,8 @@ class KeycloakHttp {
             if (deadline.isOver()) {
                 throw new KeycloakCallException(Reason.BUDGET_SPENT);
             }
-            return new KeycloakResponse(response.statusCode(), response.body());
+            return new KeycloakResponse(response.statusCode(), response.body(),
+                    response.headers().firstValue("Location").orElse(null));
         } catch (TimeoutException e) {
             future.cancel(true);
             throw new KeycloakCallException(Reason.BUDGET_SPENT);

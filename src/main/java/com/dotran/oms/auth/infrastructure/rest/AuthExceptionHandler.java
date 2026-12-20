@@ -1,5 +1,8 @@
 package com.dotran.oms.auth.infrastructure.rest;
 
+import com.dotran.oms.auth.domain.exception.PasswordPolicyException;
+import com.dotran.oms.auth.application.exception.HandleTakenException;
+import com.dotran.oms.auth.application.exception.AdminWriteRefusedException;
 import com.dotran.oms.auth.application.exception.IdentityProviderUnavailableException;
 import com.dotran.oms.auth.application.exception.RateLimitedException;
 import com.dotran.oms.auth.application.exception.SessionEndedException;
@@ -33,8 +36,11 @@ import java.time.Instant;
  *   <li>400 VALIDATION: a missing, blank or too long value, or an unreadable body (fixed message, nothing echoed);</li>
  *   <li>401 SESSION_ENDED: Keycloak answered {@code invalid_grant} to a refresh;</li>
  *   <li>401 INVALID_CREDENTIALS: every refused sign-in, one body whatever the reason;</li>
+ *   <li>409 HANDLE_TAKEN: sign-up with a handle that exists;</li>
+ *   <li>422 PASSWORD_POLICY: a new password the password rule refuses (BR-USR-09);</li>
  *   <li>429 RATE_LIMITED + Retry-After: too many sign-ins for one (handle, address);</li>
- *   <li>503 AUTH_UNAVAILABLE + Retry-After: Keycloak unavailable, misconfigured, or the breaker open.</li>
+ *   <li>503 AUTH_UNAVAILABLE + Retry-After: Keycloak unavailable, misconfigured, refused the admin token, or the
+ *       breaker open.</li>
  * </ul>
  */
 @Slf4j
@@ -46,6 +52,10 @@ public class AuthExceptionHandler extends GlobalExceptionHandler {
     static final String AUTH_UNAVAILABLE = "AUTH_UNAVAILABLE";
     static final String INVALID_CREDENTIALS = "INVALID_CREDENTIALS";
     static final String RATE_LIMITED = "RATE_LIMITED";
+    static final String HANDLE_TAKEN = "HANDLE_TAKEN";
+    static final String PASSWORD_POLICY = "PASSWORD_POLICY";
+    /** One wording for every endpoint (sign-in, refresh, account actions). */
+    static final String UNAVAILABLE_MESSAGE = "The service is unavailable, try again later";
 
     @ExceptionHandler(InvalidInputException.class)
     public ResponseEntity<ErrorResponse> invalidInput(InvalidInputException ex, HttpServletRequest request) {
@@ -66,15 +76,32 @@ public class AuthExceptionHandler extends GlobalExceptionHandler {
 
     @ExceptionHandler(RateLimitedException.class)
     public ResponseEntity<ErrorResponse> rateLimited(RateLimitedException ex, HttpServletRequest request) {
-        return body(HttpStatus.TOO_MANY_REQUESTS, RATE_LIMITED, "Too many sign-in attempts, try again later",
+        return body(HttpStatus.TOO_MANY_REQUESTS, RATE_LIMITED, "Too many attempts, try again later",
                 request.getRequestURI(), ex.retryAfter());
     }
 
     @ExceptionHandler(IdentityProviderUnavailableException.class)
     public ResponseEntity<ErrorResponse> unavailable(IdentityProviderUnavailableException ex,
                                                      HttpServletRequest request) {
-        return body(HttpStatus.SERVICE_UNAVAILABLE, AUTH_UNAVAILABLE, "Sign-in is unavailable, try again later",
-                request.getRequestURI(), ex.retryAfter());
+        return body(HttpStatus.SERVICE_UNAVAILABLE, AUTH_UNAVAILABLE, UNAVAILABLE_MESSAGE, request.getRequestURI(),
+                ex.retryAfter());
+    }
+
+    @ExceptionHandler(AdminWriteRefusedException.class)
+    public ResponseEntity<ErrorResponse> adminWriteRefused(AdminWriteRefusedException ex, HttpServletRequest request) {
+        return body(HttpStatus.SERVICE_UNAVAILABLE, AUTH_UNAVAILABLE, UNAVAILABLE_MESSAGE, request.getRequestURI(),
+                ex.retryAfter());
+    }
+
+    @ExceptionHandler(HandleTakenException.class)
+    public ResponseEntity<ErrorResponse> handleTaken(HandleTakenException ex, HttpServletRequest request) {
+        return body(HttpStatus.CONFLICT, HANDLE_TAKEN, "This username is taken", request.getRequestURI(), null);
+    }
+
+    @ExceptionHandler(PasswordPolicyException.class)
+    public ResponseEntity<ErrorResponse> passwordPolicy(PasswordPolicyException ex, HttpServletRequest request) {
+        return body(HttpStatus.UNPROCESSABLE_ENTITY, PASSWORD_POLICY, "The password does not meet the password rule",
+                request.getRequestURI(), null);
     }
 
     @Override

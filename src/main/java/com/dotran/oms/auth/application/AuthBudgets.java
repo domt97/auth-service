@@ -6,10 +6,12 @@ import java.time.Duration;
  * The time each use case may spend on Keycloak, from the gateway's request to the answer. The gateway's own timeout
  * must be longer. Sign-in's account check ends by its floor; the grant may use the whole sign-in budget.
  */
-public record AuthBudgets(Duration refresh, Duration signOut, Duration signIn) {
+public record AuthBudgets(Duration refresh, Duration signOut, Duration signIn, Duration signUp,
+                          Duration signOutEverywhere) {
 
     public AuthBudgets {
-        if (!positive(refresh) || !positive(signOut) || !positive(signIn)) {
+        if (!positive(refresh) || !positive(signOut) || !positive(signIn) || !positive(signUp)
+                || !positive(signOutEverywhere)) {
             throw new IllegalArgumentException("budgets must be positive");
         }
     }

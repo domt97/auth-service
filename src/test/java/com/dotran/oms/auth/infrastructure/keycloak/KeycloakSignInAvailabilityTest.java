@@ -29,6 +29,26 @@ class KeycloakSignInAvailabilityTest {
             Duration.ofSeconds(10), clock);
 
     @Test
+    @DisplayName("isolation (plan D3): the shipped wiring reads only keycloak-token and keycloak-admin; keycloak-sign-up and keycloak-account open → sign-in still available")
+    void accountBreakersNeverReach() {
+        io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry breakers =
+                new KeycloakConfig().keycloakBreakers(new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+        breakers.circuitBreaker(KeycloakConfig.SIGN_UP_BREAKER).transitionToOpenState();
+        breakers.circuitBreaker(KeycloakConfig.ACCOUNT_BREAKER).transitionToOpenState();
+        when(holder.current()).thenReturn(java.util.Optional.of("adm"));
+        KeycloakProperties props = new KeycloakProperties();
+        com.dotran.oms.auth.application.AuthBudgets budgets = new com.dotran.oms.auth.application.AuthBudgets(
+                Duration.ofSeconds(4), Duration.ofSeconds(3), Duration.ofSeconds(5), Duration.ofSeconds(6),
+                Duration.ofSeconds(4));
+        com.dotran.oms.auth.application.port.out.SignInAvailability wired = new KeycloakConfig()
+                .keycloakSignInAvailability(props, breakers, holder, java.time.Clock.systemUTC(), budgets,
+                        Duration.ofSeconds(1), Duration.ofMillis(100));
+        assertThat(wired.unavailableFor()).isEmpty();
+        breakers.circuitBreaker(KeycloakConfig.TOKEN_BREAKER).transitionToOpenState();
+        assertThat(wired.unavailableFor()).as("the test can tell").isPresent();
+    }
+
+    @Test
     @DisplayName("both breakers closed and a token held: available")
     void available() {
         when(holder.current()).thenReturn(Optional.of("t"));

@@ -2,6 +2,7 @@ package com.dotran.oms.auth.infrastructure.keycloak;
 
 import com.dotran.oms.auth.application.AuthBudgets;
 import com.dotran.oms.auth.application.exception.GrantNotSentException;
+import com.dotran.oms.auth.application.port.out.AccountAdmin;
 import com.dotran.oms.auth.application.port.out.AccountDirectory;
 import com.dotran.oms.auth.application.port.out.IdentityProvider;
 import com.dotran.oms.auth.application.port.out.SignInAvailability;
@@ -22,13 +23,17 @@ import java.time.Clock;
 import java.time.Duration;
 
 /**
- * The Keycloak adapter and its two circuit breakers (resilience4j; count-based window 20, minimum 10 calls, 50 %
+ * The Keycloak adapter and its four circuit breakers (resilience4j; count-based window 20, minimum 10 calls, 50 %
  * failures, open 10 s, 3 calls half-open, slow calls not counted):
  * <ul>
  *   <li>{@code keycloak-token}: password grant, refresh and logout (not the logout of a refused sign-in).
  *       {@code invalid_grant} is a success.</li>
  *   <li>{@code keycloak-admin}: only the scheduled admin-token fetches, never a per-request call.</li>
+ *   <li>{@code keycloak-sign-up}: the admin create of sign-up (anyone with the sign-up form reaches it).</li>
+ *   <li>{@code keycloak-account}: admin writes on a signed-in user's account (sign out everywhere).</li>
  * </ul>
+ * The last two are recorded by hand ({@link KeycloakAccountAdmin}) and never read by sign-in's availability: account
+ * actions must not make sign-in answer 503, and failing sign-ups must not block sign-out-everywhere (plan D3).
  * Breaker states are metrics ({@code resilience4j.circuitbreaker.state{name}}).
  */
 @Configuration(proxyBeanMethods = false)
@@ -38,6 +43,8 @@ public class KeycloakConfig {
 
     static final String TOKEN_BREAKER = "keycloak-token";
     static final String ADMIN_BREAKER = "keycloak-admin";
+    static final String SIGN_UP_BREAKER = "keycloak-sign-up";
+    static final String ACCOUNT_BREAKER = "keycloak-account";
     static final Duration OPEN_FOR = Duration.ofSeconds(10);
 
     /**
@@ -66,6 +73,8 @@ public class KeycloakConfig {
         CircuitBreakerRegistry registry = CircuitBreakerRegistry.of(breakerConfig(OPEN_FOR));
         registry.circuitBreaker(TOKEN_BREAKER);
         registry.circuitBreaker(ADMIN_BREAKER);
+        registry.circuitBreaker(SIGN_UP_BREAKER);
+        registry.circuitBreaker(ACCOUNT_BREAKER);
         TaggedCircuitBreakerMetrics.ofCircuitBreakerRegistry(registry).bindTo(meterRegistry);
         return registry;
     }
@@ -107,6 +116,16 @@ public class KeycloakConfig {
     }
 
     @Bean
+    AccountAdmin keycloakAccountAdmin(KeycloakProperties props, KeycloakHttp http, ObjectMapper json,
+                                      AdminTokenHolder holder, CircuitBreakerRegistry breakers,
+                                      KeycloakCallMetrics metrics, AuthBudgets budgets) {
+        requireAccountBudgets(budgets, props.getMinimumLeft());
+        return new KeycloakAccountAdmin(props, http, new KeycloakErrorMapper(json), holder,
+                breakers.circuitBreaker(SIGN_UP_BREAKER), breakers.circuitBreaker(ACCOUNT_BREAKER), OPEN_FOR, metrics,
+                json);
+    }
+
+    @Bean
     SignInAvailability keycloakSignInAvailability(KeycloakProperties props, CircuitBreakerRegistry breakers,
                                                   AdminTokenHolder holder, Clock clock, AuthBudgets budgets,
                                                   @Value("${app.auth.sign-in.floor:PT1S}") Duration floor,
@@ -115,6 +134,16 @@ public class KeycloakConfig {
         requireSignInBudget(budgets.signIn(), floor, checkMargin, props.getMinimumLeft());
         return new KeycloakSignInAvailability(breakers.circuitBreaker(TOKEN_BREAKER),
                 breakers.circuitBreaker(ADMIN_BREAKER), holder, OPEN_FOR, clock);
+    }
+
+    /** Checked once at startup: below the minimum every account action would answer 503 without calling Keycloak. */
+    static void requireAccountBudgets(AuthBudgets budgets, Duration minimumLeft) {
+        if (budgets.signUp().compareTo(minimumLeft) < 0) {
+            throw new IllegalStateException("app.auth.budget.sign-up is below app.keycloak.minimum-left");
+        }
+        if (budgets.signOutEverywhere().compareTo(minimumLeft) < 0) {
+            throw new IllegalStateException("app.auth.budget.sign-out-everywhere is below app.keycloak.minimum-left");
+        }
     }
 
     /**

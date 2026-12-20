@@ -27,4 +27,9 @@ public class Slf4jAuditLog implements AuditLog {
                     userId.getValue());
         }
     }
+
+    @Override
+    public void signUpRefused(SignUpReason reason, ClientIp clientIp) {
+        AUDIT.info("event=SIGN_UP_REFUSED reason={} clientIp={}", reason, clientIp.address());
+    }
 }
