@@ -1,5 +1,13 @@
 package com.dotran.oms.auth.infrastructure.rest;
 
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.http.HttpStatus;
+import com.dotran.oms.core.domain.id.UserId;
+import com.dotran.oms.auth.infrastructure.rest.dto.SignUpResponse;
+import com.dotran.oms.auth.infrastructure.rest.dto.SignUpRequest;
+import com.dotran.oms.auth.domain.model.StaffUserId;
+import com.dotran.oms.auth.application.port.in.SignOutEverywhereUseCase;
+import com.dotran.oms.auth.application.port.in.SignUpUseCase;
 import com.dotran.oms.auth.application.port.in.RefreshSessionUseCase;
 import com.dotran.oms.auth.application.port.in.SignInUseCase;
 import com.dotran.oms.auth.application.port.in.SignOutUseCase;
@@ -22,10 +30,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Session endpoints for oms-gateway only (ADR 0009): a service token with audience {@code oms-auth-internal} and
+ * Session and account endpoints for oms-gateway only (ADR 0009): a service token with audience {@code oms-auth-internal} and
  * {@code azp} = {@code oms-gateway} ({@code GatewayClientRule}). JSON in and out; {@code Cache-Control: no-store}
- * (RequestGuardFilter). Errors: 400 VALIDATION, 401 SESSION_ENDED or INVALID_CREDENTIALS, 429 RATE_LIMITED +
- * Retry-After, 503 AUTH_UNAVAILABLE + Retry-After (AuthExceptionHandler).
+ * (RequestGuardFilter). Errors: 400 VALIDATION, 401 SESSION_ENDED or INVALID_CREDENTIALS, 409 HANDLE_TAKEN, 422
+ * PASSWORD_POLICY, 429 RATE_LIMITED + Retry-After, 503 AUTH_UNAVAILABLE + Retry-After (AuthExceptionHandler).
  */
 @Hidden
 @RestController
@@ -38,11 +46,16 @@ public class AuthController {
     private final SignInUseCase signIn;
     private final RefreshSessionUseCase refresh;
     private final SignOutUseCase signOut;
+    private final SignUpUseCase signUp;
+    private final SignOutEverywhereUseCase signOutEverywhere;
 
-    public AuthController(SignInUseCase signIn, RefreshSessionUseCase refresh, SignOutUseCase signOut) {
+    public AuthController(SignInUseCase signIn, RefreshSessionUseCase refresh, SignOutUseCase signOut,
+                          SignUpUseCase signUp, SignOutEverywhereUseCase signOutEverywhere) {
         this.signIn = signIn;
         this.refresh = refresh;
         this.signOut = signOut;
+        this.signUp = signUp;
+        this.signOutEverywhere = signOutEverywhere;
     }
 
     /**
@@ -65,6 +78,27 @@ public class AuthController {
     @PostMapping(path = "/sign-outs")
     public ResponseEntity<Void> signOut(@RequestBody SignOutRequest request) {
         signOut.signOut(RefreshToken.of(request.refreshToken()));
+        return ResponseEntity.noContent().build();
+    }
+
+    /**
+     * A staff sign-up (BR-USR-08): 201 {@code {userId}}, no session. The address (for the audit of a refused sign-up)
+     * is read like sign-in's; the handle and password are parsed by the use case, so a refused input is audited.
+     */
+    @PostMapping(path = "/users", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<SignUpResponse> signUp(@RequestBody SignUpRequest request, HttpServletRequest http) {
+        ClientIp clientIp = ClientIp.parse(http.getHeader(CLIENT_IP_HEADER));
+        UserId userId = signUp.signUp(request.username(), request.password(), clientIp);
+        return ResponseEntity.status(HttpStatus.CREATED).body(new SignUpResponse(userId.getValue()));
+    }
+
+    /**
+     * Ends every session of the user (BR-USR-11). {@code userId} comes from the gateway's session; a JSON body
+     * ({@code {}}) is sent like on every POST here and not read.
+     */
+    @PostMapping(path = "/users/{userId}/sessions/sign-out")
+    public ResponseEntity<Void> signOutEverywhere(@PathVariable("userId") String userId) {
+        signOutEverywhere.signOutEverywhere(StaffUserId.parse(userId));
         return ResponseEntity.noContent().build();
     }
 }

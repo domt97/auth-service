@@ -22,8 +22,15 @@ final class KeycloakErrorMapper {
         /** Admin API 401: the admin token was refused. */
         ADMIN_TOKEN_REFUSED,
         /** Admin API 403/404: the user is not a member of {@code staff} (or gone). */
-        NOT_VISIBLE
+        NOT_VISIBLE,
+        /** Admin write 409: the handle is taken. */
+        CONFLICT,
+        /** Admin write 400 whose {@code error} is a password-policy code ({@code invalidPassword...}). */
+        PASSWORD_POLICY
     }
+
+    /** Keycloak's password-policy error codes start with this (e.g. {@code invalidPasswordMinLengthMessage}). */
+    static final String POLICY_ERROR_PREFIX = "invalidPassword";
 
     private final ObjectMapper json;
 
@@ -60,6 +67,23 @@ final class KeycloakErrorMapper {
             return Kind.NOT_VISIBLE;
         }
         return Kind.MISCONFIGURED;
+    }
+
+    /**
+     * An admin write (create, reset, logout-all): as {@link #admin} plus 409 → CONFLICT and a 400 whose {@code error}
+     * is a password-policy code → PASSWORD_POLICY (the code is only matched, never relayed). Any other 400 →
+     * MISCONFIGURED: a malformed body or a user-profile refusal must not look like a weak password.
+     */
+    Kind adminWrite(KeycloakResponse response) {
+        int s = response.status();
+        if (s == 409) {
+            return Kind.CONFLICT;
+        }
+        if (s == 400) {
+            String error = errorField(response.body());
+            return error != null && error.startsWith(POLICY_ERROR_PREFIX) ? Kind.PASSWORD_POLICY : Kind.MISCONFIGURED;
+        }
+        return admin(response);
     }
 
     /** The {@code error} field of a JSON object, or null when the body is not one. */

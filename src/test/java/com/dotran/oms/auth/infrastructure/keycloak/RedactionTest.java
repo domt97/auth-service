@@ -1,5 +1,7 @@
 package com.dotran.oms.auth.infrastructure.keycloak;
 
+import com.dotran.oms.auth.infrastructure.rest.dto.SignUpRequest;
+import com.dotran.oms.auth.domain.model.NewPassword;
 import com.dotran.oms.auth.domain.model.AccessToken;
 import com.dotran.oms.auth.domain.model.ClientIp;
 import com.dotran.oms.auth.domain.model.Handle;
@@ -61,6 +63,9 @@ class RedactionTest {
                 Password.of(SECRET),
                 ClientIp.parse(IP),
                 new SignInRequest(HANDLE, SECRET),
+                new SignUpRequest(HANDLE, SECRET),
+                NewPassword.of(SECRET + "-long-enough", Handle.parse(HANDLE)),
+                new KeycloakResponse(201, SECRET.getBytes(StandardCharsets.UTF_8), "http://kc/users/x"),
                 SignInResponse.from(grant),
                 limiter);
         for (Object holder : holders) {

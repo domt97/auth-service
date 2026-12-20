@@ -30,4 +30,14 @@ public interface AuthMetrics {
      * The floor must stay at least 1.5 x the p99 of the longest outcome.
      */
     void refusalWork(SignInOutcome outcome, java.time.Duration work);
+
+    enum SignUpOutcome { SUCCESS, INVALID_INPUT, PASSWORD_POLICY, HANDLE_TAKEN, UNAVAILABLE }
+
+    /** {@code auth.sign_up{outcome}}. */
+    void signUp(SignUpOutcome outcome);
+
+    enum SignOutEverywhereOutcome { SUCCESS, NOT_VISIBLE, UNAVAILABLE }
+
+    /** {@code auth.sign_out_everywhere{outcome}}. */
+    void signOutEverywhere(SignOutEverywhereOutcome outcome);
 }

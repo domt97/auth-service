@@ -67,6 +67,17 @@ abstract class SecretLoggingTestBase {
     static final String PW_NOT_STAFF = "PWNOTSTAFF-SECRET-j7k8";
     static final String PW_MALFORMED = "PWMALFORMED-SECRET-l9z0";
     static final String CLIENT_IP = "198.51.100.173";
+    static final String USER_NEW = "6f1c2d3e-0000-4000-8000-0000000000c3";
+    static final String USER_SOE_FAIL = "6f1c2d3e-0000-4000-8000-0000000000d4";
+    static final String H_SU_OK = "suhandle.ok7";
+    static final String H_SU_TAKEN = "suhandle.taken7";
+    static final String H_SU_POLICY = "suhandle.policy7";
+    static final String H_SU_FAIL = "suhandle.fail7";
+    static final String PW_SU_OK = "PWSUOK-SECRET-q1w2e3";
+    static final String PW_SU_TAKEN = "PWSUTAKEN-SECRET-r4t5";
+    static final String PW_SU_POLICY = "PWSUPOLICY-SECRET-y6u7";
+    static final String PW_SU_FAIL = "PWSUFAIL-SECRET-i8o9";
+    static final String PW_SU_SHORT = "PWSHORT-x1";
 
     static final StubHttpServer KEYCLOAK;
     static final RSAKey KEY;
@@ -119,6 +130,23 @@ abstract class SecretLoggingTestBase {
                     "{\"id\":\"" + USER + "\",\"username\":\"" + H_OK + "\"}"));
             KEYCLOAK.on("/admin/realms/oms/users/" + USER + "/role-mappings/realm/composite",
                     (ex, b) -> StubHttpServer.respond(ex, 200, "[{\"name\":\"default-roles-oms\"}]"));
+            // sign-up: Keycloak's answers echo what was sent, so a log line quoting them would show
+            KEYCLOAK.on("/admin/realms/oms/users", (ex, body) -> {
+                if (body.contains(H_SU_OK)) {
+                    ex.getResponseHeaders().set("Location", KEYCLOAK.uri() + "/admin/realms/oms/users/" + USER_NEW);
+                    StubHttpServer.respond(ex, 201, "");
+                } else if (body.contains(H_SU_TAKEN)) {
+                    StubHttpServer.respond(ex, 409, "{\"errorMessage\":\"User exists " + H_SU_TAKEN + "\"}");
+                } else if (body.contains(H_SU_POLICY)) {
+                    StubHttpServer.respond(ex, 400, "{\"error\":\"invalidPasswordHistoryMessage\","
+                            + "\"error_description\":\"Invalid password " + PW_SU_POLICY + "\"}");
+                } else {
+                    StubHttpServer.respond(ex, 500, "{\"error\":\"unknown_error " + body + "\"}");
+                }
+            });
+            KEYCLOAK.on("/admin/realms/oms/users/" + USER + "/logout", (ex, b) -> StubHttpServer.respond(ex, 204, ""));
+            KEYCLOAK.on("/admin/realms/oms/users/" + USER_SOE_FAIL + "/logout",
+                    (ex, b) -> StubHttpServer.respond(ex, 502, "{\"error\":\"bad gateway\"}"));
             KEYCLOAK.on("/admin/realms/oms/users/" + USER_NOT_STAFF, (ex, b) -> StubHttpServer.respond(ex, 403,
                     "{\"error\":\"HTTP 403 Forbidden\"}"));
         } catch (Exception e) {
@@ -192,14 +220,19 @@ abstract class SecretLoggingTestBase {
         assertThat(all).as("the run was captured").contains("POST /internal/v1/auth/refreshes 200")
                 .contains("POST /internal/v1/auth/refreshes 413").contains("POST /internal/v1/auth/sign-outs 204")
                 .contains("POST /internal/v1/auth/sign-ins 200").contains("POST /internal/v1/auth/sign-ins 401")
-                .contains("event=SIGN_IN_FAILED reason=NOT_STAFF");
+                .contains("event=SIGN_IN_FAILED reason=NOT_STAFF")
+                .contains("POST /internal/v1/auth/users 201").contains("POST /internal/v1/auth/users 409")
+                .contains("POST /internal/v1/auth/users 422").contains("POST /internal/v1/auth/users 503")
+                .contains("event=SIGN_UP_REFUSED reason=HANDLE_TAKEN")
+                .contains("/sessions/sign-out 204").contains("/sessions/sign-out 503");
         String accessPayload = ACCESS_TOKEN.split("\\.")[1];
         String gatewaySignature = GATEWAY_TOKEN.substring(GATEWAY_TOKEN.lastIndexOf('.') + 1);
         for (String secret : List.of(TOKEN_SECRET, ADMIN_SECRET, ADMIN_TOKEN, RT_OK, RT_ENDED, RT_FAIL, RT_NEW,
                 RT_MALFORMED, RT_CHUNKED, RT_SIGN_OUT, ACCESS_TOKEN, accessPayload, GATEWAY_TOKEN, gatewaySignature,
                 WRONG_AZP_TOKEN, Base64.getEncoder().encodeToString(TOKEN_SECRET.getBytes(StandardCharsets.UTF_8)),
                 RT_NOT_STAFF, ACCESS_NOT_STAFF, LIMITER_KEY, H_OK, H_WRONG, H_FAIL, H_NOT_STAFF, PW_OK,
-                PW_WRONG, PW_FAIL, PW_NOT_STAFF, PW_MALFORMED)) {
+                PW_WRONG, PW_FAIL, PW_NOT_STAFF, PW_MALFORMED, H_SU_OK, H_SU_TAKEN, H_SU_POLICY, H_SU_FAIL, PW_SU_OK,
+                PW_SU_TAKEN, PW_SU_POLICY, PW_SU_FAIL, PW_SU_SHORT)) {
             assertThat(all).as("a secret in the log").doesNotContain(secret);
         }
         for (String line : all.split("\\R")) {
@@ -243,5 +276,27 @@ abstract class SecretLoggingTestBase {
         assertThat(chunked.statusCode()).isEqualTo(413);
         assertThat(post("/internal/v1/auth/sign-outs", GATEWAY_TOKEN, "application/json",
                 HttpRequest.BodyPublishers.ofString(body(RT_SIGN_OUT))).statusCode()).isEqualTo(204);
+        assertThat(signUp(H_SU_OK, PW_SU_OK).statusCode()).isEqualTo(201);
+        assertThat(signUp(H_SU_TAKEN, PW_SU_TAKEN).statusCode()).isEqualTo(409);
+        assertThat(signUp(H_SU_POLICY, PW_SU_POLICY).statusCode()).isEqualTo(422);
+        assertThat(signUp(H_SU_OK, PW_SU_SHORT).statusCode()).isEqualTo(422);
+        assertThat(signUp(H_SU_FAIL, PW_SU_FAIL).statusCode()).isEqualTo(503);
+        assertThat(signUp("bad " + H_SU_FAIL, PW_SU_FAIL).statusCode()).isEqualTo(400);
+        assertThat(post("/internal/v1/auth/users", GATEWAY_TOKEN, "application/json",
+                HttpRequest.BodyPublishers.ofString("{\"username\":\"" + H_SU_OK + "\",\"password\":\"" + PW_SU_OK))
+                .statusCode()).isEqualTo(400);
+        assertThat(post("/internal/v1/auth/users/" + USER + "/sessions/sign-out", GATEWAY_TOKEN, "application/json",
+                HttpRequest.BodyPublishers.ofString("{}")).statusCode()).isEqualTo(204);
+        assertThat(post("/internal/v1/auth/users/" + USER_SOE_FAIL + "/sessions/sign-out", GATEWAY_TOKEN,
+                "application/json", HttpRequest.BodyPublishers.ofString("{}")).statusCode()).isEqualTo(503);
+    }
+
+    private HttpResponse<String> signUp(String username, String password) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/internal/v1/auth/users"))
+                .timeout(Duration.ofSeconds(10)).header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + GATEWAY_TOKEN).header("X-Oms-Client-Ip", CLIENT_IP)
+                .POST(HttpRequest.BodyPublishers.ofString("{\"username\":\"" + username + "\",\"password\":\""
+                        + password + "\"}")).build();
+        return http.send(request, HttpResponse.BodyHandlers.ofString());
     }
 }

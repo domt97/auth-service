@@ -22,10 +22,24 @@ the management port **9088**.
 | `POST sign-ins` | `{username, password}` + header `X-Oms-Client-Ip` | 200 `{userId, displayName, accessToken, accessExpiresIn, refreshToken, refreshExpiresIn}` (displayName = the handle); 400 VALIDATION (nothing echoed; also a missing or invalid address header); 401 INVALID_CREDENTIALS (one body for every refusal, after the floor); 429 RATE_LIMITED + Retry-After; 503 AUTH_UNAVAILABLE + Retry-After |
 | `POST refreshes` | `{refreshToken}` | 200 `{userId, accessToken, accessExpiresIn, refreshToken, refreshExpiresIn}`; 400 VALIDATION; 401 SESSION_ENDED (`invalid_grant`); 503 AUTH_UNAVAILABLE + Retry-After |
 | `POST sign-outs` | `{refreshToken}` | 204 (also when the session is already over); 400 VALIDATION; 503 AUTH_UNAVAILABLE + Retry-After |
+| `POST users` (sign-up) | `{username, password}` + header `X-Oms-Client-Ip` | 201 `{userId}`; 400 VALIDATION; 409 HANDLE_TAKEN (also the platform admin's handle); 422 PASSWORD_POLICY; 503 AUTH_UNAVAILABLE + Retry-After (the user may then exist: a retry answers 409) |
+| `POST users/{userId}/sessions/sign-out` (sign out everywhere) | `{}` | 204 (also for an id the admin client cannot see: nothing is done); 400 VALIDATION (`userId` not a lower-case UUID); 503 AUTH_UNAVAILABLE + Retry-After |
 
 Every endpoint also answers 401 (no or bad token, wrong audience), 403 FORBIDDEN (`azp` not `oms-gateway`), 415 (not
-JSON) and 413 (body over 4 KB, also chunked). Budgets: sign-in 5 s, refresh 4 s, sign-out 3 s (`app.auth.budget.*`);
-the gateway's timeout must be longer.
+JSON) and 413 (body over 4 KB, also chunked). Budgets: sign-in 5 s, refresh 4 s, sign-out 3 s, sign-up 6 s, sign out
+everywhere 4 s (`app.auth.budget.*`); the gateway's timeout must be longer. The gateway owns the `userId` in the path
+(the signed-in user's own) and the per-address sign-up limit (BR-USR-10); this service has no sign-up counter.
+
+### Sign-up and sign out everywhere (`SignUpService`, `SignOutEverywhereService`)
+- Sign-up parses in the service, so every refusal that carries an address is audited (a missing or invalid
+  `X-Oms-Client-Ip` or a malformed body is refused by the controller, unaudited: there is no address to write) (`event=SIGN_UP_REFUSED reason=INVALID_INPUT|HANDLE_TAKEN|
+  PASSWORD_POLICY clientIp=…`): `Handle.parse`, then `NewPassword.of` (BR-USR-09: 12..128 characters, not the handle
+  ignoring ASCII case; the realm's `passwordPolicy` says the same and is the backstop). One admin `POST users` with a
+  fixed body: the handle, `enabled`, group `/staff`, one non-temporary password; the id comes from `Location` (only
+  its `/admin/realms/<realm>/users/<uuid>` tail is matched; a 201 without it → 503, the user exists, a retry → 409). No
+  attempt counter, no floor: sign-up tells by rule that a handle is taken.
+- Sign out everywhere: one admin `POST users/{id}/logout`. 403/404 (a platform admin, an unknown id) → 204 and
+  `auth.sign_out_everywhere{outcome=not_visible}` with a WARN.
 
 ### Sign-in (`SignInService`; the only order)
 1. Parse (controller): `Handle.parse` (ASCII `[A-Za-z0-9._-]` before lower-casing, so the Kelvin sign cannot pass;
@@ -82,10 +96,17 @@ valid service token (audience `oms-auth-internal`, checked by oms-core's decoder
   outlived the budget in the test). Answers are capped at 64 KB.
 - `KeycloakErrorMapper`: the status and the `error` field only, never `error_description`. 2xx ok; 400 `invalid_grant`;
   any other 4xx → misconfigured (ERROR + `auth.keycloak.misconfigured`); 429/5xx → unavailable; admin 401 → token
-  refused; admin 403/404 → not visible.
-- Two breakers (resilience4j; window 20, minimum 10, 50 %, open 10 s, 3 half-open; slow calls not counted):
-  `keycloak-token` (grant, refresh, logout; `invalid_grant` is a success, a misconfiguration a failure) and
-  `keycloak-admin` (**only** the scheduled admin-token fetch).
+  refused; admin 403/404 → not visible; admin writes also 409 → conflict and a 400 `invalidPassword…` → policy.
+- Four breakers (resilience4j; window 20, minimum 10, 50 %, open 10 s, 3 half-open; slow calls not counted):
+  `keycloak-token` (grant, refresh, logout; `invalid_grant` is a success, a misconfiguration a failure),
+  `keycloak-admin` (**only** the scheduled admin-token fetch), `keycloak-sign-up` (the admin create) and
+  `keycloak-account` (sign out everywhere). Sign-in reads only the first two, so account actions never make sign-in
+  answer 503, and sign-ups (reachable by anyone) cannot block sign out everywhere.
+- `KeycloakAccountAdmin`: the admin writes, their breakers recorded by hand. Not sent (no admin token, no time left,
+  breaker refused) → `GrantNotSentException`, nothing recorded. 201, 409 and a policy 400 (`error` starting
+  `invalidPassword`) are create's successes, 204 and 403/404 sign out everywhere's; an admin 401 → refused (503), an early token fetch, not
+  recorded; 429/5xx, I/O, timeout, a 201 without a usable `Location`, any other answer (a 403 to create: the body is
+  fixed, so only a broken `staff` permission causes it; the platform admin's handle answers 409) → failures.
 - `AdminTokenHolder`: client credentials of `oms-auth-admin`, **fetched only by the scheduler** (every 5 s, when none is
   held or less than 30 s is left). A failed fetch keeps the held token until its expiry. An admin 401 on a request asks
   for an early fetch (next tick, not recorded in the breaker) and never drops the held token: what happens on a
@@ -104,14 +125,15 @@ valid service token (audience `oms-auth-internal`, checked by oms-core's decoder
 ```
 com.dotran.oms.auth
 ├── AuthServiceApplication     scans com.dotran.oms, minus oms-core's cloud package and its GlobalExceptionHandler
-├── domain                     RefreshToken, AccessToken, TokenGrant, Handle, Password, ClientIp (all redact
-│                              toString), InvalidInputException
-├── application                SignInService, RefreshSessionService, SignOutService, CredentialFailureFloor, Deadline,
-│                              AuthBudgets; GrantNotSentException, UnusableGrantException; ports IdentityProvider, AccountDirectory, SignInAvailability,
-│                              SignInLimiter, AuditLog, AuthMetrics
+├── domain                     RefreshToken, AccessToken, TokenGrant, Handle, Password, NewPassword, ClientIp (all
+│                              redact toString), StaffUserId, InvalidInputException, PasswordPolicyException
+├── application                SignInService, RefreshSessionService, SignOutService, SignUpService,
+│                              SignOutEverywhereService, CredentialFailureFloor, Deadline, AuthBudgets; exceptions;
+│                              ports IdentityProvider, AccountDirectory, AccountAdmin, SignInAvailability, SignInLimiter,
+│                              AuditLog, AuthMetrics
 └── infrastructure
     ├── keycloak               KeycloakHttp, KeycloakErrorMapper, KeycloakIdentityProvider, AdminTokenHolder,
-    │                          KeycloakAccountDirectory, KeycloakSignInAvailability, KeycloakConfig (breakers),
+    │                          KeycloakAccountDirectory, KeycloakAccountAdmin, KeycloakSignInAvailability, KeycloakConfig,
     │                          KeycloakProperties
     ├── limiter                RedisSignInLimiter, LimiterProperties, LimiterConfig (Lettuce REJECT_COMMANDS)
     ├── audit                  Slf4jAuditLog (logger oms.auth.audit)
@@ -125,7 +147,7 @@ com.dotran.oms.auth
 ## Invariants (security boundary: passwords and tokens pass through here)
 
 1. **Nothing secret in a log line**, `toString`, exception message or metric: passwords, refresh and access tokens,
-   client secrets, `Authorization` values, and the handle of a sign-in.
+   client secrets, `Authorization` values, and the handle of a sign-in or sign-up.
    - oms-core's request logging stays off (`app.logging.http.enabled: false`), `spring.mvc.log-request-details: false`,
      JSON parse errors do not quote the body (`spring.jackson.parser.include-source-in-location: false`).
    - The loggers pinned at INFO in `application.yaml` are **never lowered** (they log bodies, arguments or headers
@@ -142,8 +164,8 @@ com.dotran.oms.auth
 3. **Never trust forwarded headers** (`server.forward-headers-strategy: none`): the client IP comes only from the
    header oms-gateway sets.
 4. The audit logger `oms.auth.audit` (BR-USR-12, `logback-spring.xml`) has its own appender; it is the only logger that
-   may carry a client IP (`event=SIGN_IN_FAILED reason=… clientIp=…`, + userId for NOT_STAFF and ADMIN_ACCOUNT; never
-   the handle). The secret-logging tests check both: no handle or password anywhere, the address only on audit lines.
+   may carry a client IP (`event=SIGN_IN_FAILED reason=… clientIp=…`, + userId for NOT_STAFF and ADMIN_ACCOUNT;
+   `event=SIGN_UP_REFUSED reason=… clientIp=…`; never the handle). The secret-logging tests check both: no handle or password anywhere, the address only on audit lines.
 5. **One answer for every refused sign-in**: never read `error_description`, never answer 503 after the password was
    sent, never let what follows a correct password (account read, admin 401, session end) change what a later request
    gets (no breaker sees those calls; an admin 401 only asks for an early token fetch).
@@ -156,7 +178,7 @@ com.dotran.oms.auth
 ## Build & run
 
 - `./gradlew test`: unit, slice, config and log-capture tests (no Docker; Redis is pointed at a closed port, so the
-  counter fails open). `./gradlew integrationTest`: the real servers (ports), a Redis 7 container (`SignInIT`,
+  counter fails open). `./gradlew integrationTest`: the real servers (ports), a Redis 7 container (`SignInIT`, `AccountActionsIT`,
   `SignInTimingIT`; users the realm lacks are created through the master admin), and a Keycloak 26.8.2 container importing `src/integrationTest/resources/keycloak/realm-oms.json`, a
   byte-equal copy of the development realm (`RealmCopyDriftIT` checks it locally; copy the file again after a realm
   change). The container's port is published on 127.0.0.1 only: published on every interface, Docker Desktop shows
@@ -178,7 +200,9 @@ com.dotran.oms.auth
 `security.jwks.fetch.failures` > 0; `auth.limiter.unavailable` > 0; `auth.sign_in.floor_overrun` > 0;
 `auth.session.end.failed` > 0; `tomcat.threads.busy` near `tomcat.threads.config.max` (refusals hold threads for
 the floor); `auth.sign_in.refusal.work` p99 above floor / 1.5; `auth.sign_in{outcome=not_staff}` rising (a broken `staff`-group permission makes every
-staff sign-in look like a wrong password); `auth.sign_in{outcome=grant_unavailable}` or `check_unavailable` rising.
+staff sign-in look like a wrong password); `auth.sign_in{outcome=grant_unavailable}` or `check_unavailable` rising; `auth.sign_up{outcome=unavailable}` or
+`auth.sign_out_everywhere{outcome=unavailable}` rising (a 403 to a create, a broken `staff`-group permission, counts as
+`auth.keycloak.misconfigured` and answers 503).
 
 ## Pitfalls
 
@@ -195,6 +219,10 @@ staff sign-in look like a wrong password); `auth.sign_in{outcome=grant_unavailab
 - A `LettuceClientConfigurationBuilderCustomizer` must **mutate** Boot's client options, never replace them: a fresh
   `ClientOptions` drops the 500 ms connect timeout to Lettuce's 10 s (`LettuceOptionsTest`).
 - Rotating `OMS_AUTH_LIMITER_KEY` resets every sign-in counter.
+- Sign out everywhere ends the sessions, not the access tokens already issued: BR-USR-11's "within 5 minutes" holds
+  only while the realm's `accessTokenLifespan` stays 300 s.
+- `AccountActionsIT` shares the Keycloak container with `SignInIT`, which expects the platform admin to hold no
+  session: a test that opens one must end it.
 - The `sessionEndExecutor` bean (a `ThreadPoolTaskExecutor`) makes Boot's `applicationTaskExecutor` back off: any
   future `@Async` or MVC async work would run on its 2 threads. Give such work its own executor.
 - The Boot 3.2.3 BOM would force commons-lang3 3.13; oms-core and Testcontainers 1.21 need 3.18 (`build.gradle`).

@@ -37,8 +37,10 @@ public class ApplicationConfig {
     @Bean
     AuthBudgets authBudgets(@Value("${app.auth.budget.refresh:PT4S}") Duration refresh,
                             @Value("${app.auth.budget.sign-out:PT3S}") Duration signOut,
-                            @Value("${app.auth.budget.sign-in:PT5S}") Duration signIn) {
-        return new AuthBudgets(refresh, signOut, signIn);
+                            @Value("${app.auth.budget.sign-in:PT5S}") Duration signIn,
+                            @Value("${app.auth.budget.sign-up:PT6S}") Duration signUp,
+                            @Value("${app.auth.budget.sign-out-everywhere:PT4S}") Duration signOutEverywhere) {
+        return new AuthBudgets(refresh, signOut, signIn, signUp, signOutEverywhere);
     }
 
     /**

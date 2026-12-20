@@ -106,6 +106,8 @@ class ApplicationConfigTest {
         runner.run(context -> {
             Environment env = context.getEnvironment();
             assertThat(env.getProperty("app.auth.budget.sign-in")).isEqualTo("PT5S");
+            assertThat(env.getProperty("app.auth.budget.sign-up")).isEqualTo("PT6S");
+            assertThat(env.getProperty("app.auth.budget.sign-out-everywhere")).isEqualTo("PT4S");
             assertThat(env.getProperty("app.auth.sign-in.floor")).isEqualTo("PT1S");
             assertThat(env.getProperty("app.auth.sign-in.check-margin")).isEqualTo("PT0.1S");
             assertThat(env.getProperty("server.tomcat.mbeanregistry.enabled")).isEqualTo("true");
