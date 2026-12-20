@@ -77,7 +77,7 @@ class SignInServiceTest {
                 clock.advance(d);
             }, metrics),
             new AuthBudgets(Duration.ofSeconds(4), Duration.ofSeconds(3), Duration.ofSeconds(5),
-                Duration.ofSeconds(6), Duration.ofSeconds(4)),
+                Duration.ofSeconds(6), Duration.ofSeconds(4), Duration.ofSeconds(12)),
             Duration.ofMillis(100), 5, afterAnswer::add, clock);
 
     private final Handle handle = Handle.parse("owner");
@@ -304,7 +304,7 @@ class SignInServiceTest {
         SignInService rejecting = new SignInService(availability, limiter, idp, accounts, audit, metrics,
                 new CredentialFailureFloor(FLOOR, clock, d -> clock.advance(d), metrics),
                 new AuthBudgets(Duration.ofSeconds(4), Duration.ofSeconds(3), Duration.ofSeconds(5),
-                Duration.ofSeconds(6), Duration.ofSeconds(4)),
+                Duration.ofSeconds(6), Duration.ofSeconds(4), Duration.ofSeconds(12)),
                 Duration.ofMillis(100), 5, task -> {
                     throw new java.util.concurrent.RejectedExecutionException();
                 }, clock);
@@ -351,7 +351,7 @@ class SignInServiceTest {
     @DisplayName("bad settings stop the startup")
     void settings() {
         AuthBudgets budgets = new AuthBudgets(Duration.ofSeconds(4), Duration.ofSeconds(3), Duration.ofSeconds(5),
-                Duration.ofSeconds(6), Duration.ofSeconds(4));
+                Duration.ofSeconds(6), Duration.ofSeconds(4), Duration.ofSeconds(12));
         CredentialFailureFloor f = new CredentialFailureFloor(FLOOR, clock, d -> { }, metrics);
         assertThatThrownBy(() -> new SignInService(availability, limiter, idp, accounts, audit, metrics, f, budgets,
                 FLOOR, 5, Runnable::run, clock)).as("margin not below the floor")

@@ -22,4 +22,11 @@ public interface AuditLog {
 
     /** A refused sign-up (BR-USR-12): the reason and the address only. */
     void signUpRefused(SignUpReason reason, ClientIp clientIp);
+
+    enum PasswordChangeReason {
+        PASSWORD_POLICY, CURRENT_PASSWORD_INVALID, RATE_LIMITED
+    }
+
+    /** A refused password change (BR-USR-12): the reason, the address and the signed-in user. */
+    void passwordChangeRefused(PasswordChangeReason reason, ClientIp clientIp, UserId userId);
 }

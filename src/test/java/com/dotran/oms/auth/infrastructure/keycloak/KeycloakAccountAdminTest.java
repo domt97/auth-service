@@ -279,8 +279,75 @@ class KeycloakAccountAdminTest {
         assertThat(signUpBreaker.getMetrics().getNumberOfBufferedCalls()).isZero();
     }
 
+    private static final String RESET = USERS + "/" + ID + "/reset-password";
+
+    private void resetAnswers(int status, String body) {
+        server.on(RESET, (ex, b) -> StubHttpServer.respond(ex, status, body));
+    }
+
+    private void reset() {
+        admin.resetPassword(UserId.of(ID), NewPassword.of(PW, Handle.parse("new.owner")), deadline());
+    }
+
     @Test
-    @DisplayName("startup: a sign-up or sign-out-everywhere budget below app.keycloak.minimum-left stops the startup")
+    @DisplayName("reset: PUT users/{id}/reset-password with the bearer and exactly {type, value, temporary:false}; 204 → done, a success on keycloak-account")
+    void resetOk() throws Exception {
+        holder.tick();
+        resetAnswers(204, "");
+        reset();
+        StubHttpServer.Recorded request = last(RESET);
+        assertThat(request.method()).isEqualTo("PUT");
+        assertThat(request.authorization()).isEqualTo("Bearer adm");
+        JsonNode body = json.readTree(request.body());
+        assertThat(body.fieldNames()).toIterable().containsExactlyInAnyOrder("type", "value", "temporary");
+        assertThat(body.get("type").asText()).isEqualTo("password");
+        assertThat(body.get("value").asText()).isEqualTo(PW);
+        assertThat(body.get("temporary").asBoolean()).isFalse();
+        assertThat(accountBreaker.getMetrics().getNumberOfSuccessfulCalls()).isEqualTo(1);
+        assertThat(signUpBreaker.getMetrics().getNumberOfBufferedCalls()).isZero();
+    }
+
+    @Test
+    @DisplayName("reset: a policy or history 400 → PasswordPolicyException; 403/404 → not visible; both breaker successes")
+    void resetAboutTheUser() {
+        holder.tick();
+        resetAnswers(400, "{\"error\":\"invalidPasswordHistoryMessage\",\"error_description\":\"x\"}");
+        assertThatThrownBy(this::reset).isInstanceOf(PasswordPolicyException.class);
+        resetAnswers(403, "{}");
+        assertThatThrownBy(this::reset).isInstanceOf(AccountNotVisibleException.class);
+        resetAnswers(404, "{}");
+        assertThatThrownBy(this::reset).isInstanceOf(AccountNotVisibleException.class);
+        assertThat(accountBreaker.getMetrics().getNumberOfSuccessfulCalls()).isEqualTo(3);
+        assertThat(accountBreaker.getMetrics().getNumberOfFailedCalls()).isZero();
+    }
+
+    @Test
+    @DisplayName("reset (the plan's table): 5xx/429 → unknown (IdentityProviderUnavailable); 409, another 400 → refused (misconfigured); admin 401 → refused, early fetch, not recorded; not sent → GrantNotSent")
+    void resetOtherAnswers() {
+        holder.tick();
+        resetAnswers(502, "{}");
+        assertThatThrownBy(this::reset).isExactlyInstanceOf(IdentityProviderUnavailableException.class);
+        resetAnswers(429, "{}");
+        assertThatThrownBy(this::reset).isExactlyInstanceOf(IdentityProviderUnavailableException.class);
+        resetAnswers(409, "{}");
+        assertThatThrownBy(this::reset).isInstanceOf(AdminWriteRefusedException.class);
+        resetAnswers(400, "{\"error\":\"unknown\"}");
+        assertThatThrownBy(this::reset).isInstanceOf(AdminWriteRefusedException.class);
+        assertThat(accountBreaker.getMetrics().getNumberOfFailedCalls()).isEqualTo(4);
+        resetAnswers(401, "{}");
+        int before = tokenFetches;
+        assertThatThrownBy(this::reset).isInstanceOf(AdminWriteRefusedException.class);
+        assertThat(accountBreaker.getMetrics().getNumberOfBufferedCalls()).isEqualTo(4);
+        holder.tick();
+        assertThat(tokenFetches).isEqualTo(before + 1);
+        accountBreaker.transitionToOpenState();
+        assertThatThrownBy(this::reset).isInstanceOf(GrantNotSentException.class);
+        assertThatThrownBy(() -> admin.resetPassword(UserId.of("../x"), NewPassword.of(PW, Handle.parse("new.owner")),
+                deadline())).isInstanceOf(AccountNotVisibleException.class);
+    }
+
+    @Test
+    @DisplayName("startup: a sign-up or sign-out-everywhere budget below minimum-left, a password budget below 3 × minimum-left + 7 s, or minimum-left above (7 s − 2 s) / 3 stops the startup")
     void budgetsChecked() {
         Duration min = Duration.ofMillis(200);
         KeycloakConfig.requireAccountBudgets(budgets(Duration.ofSeconds(6), Duration.ofSeconds(4)), min);
@@ -288,11 +355,48 @@ class KeycloakAccountAdminTest {
                 Duration.ofSeconds(4)), min)).hasMessageContaining("app.auth.budget.sign-up");
         assertThatThrownBy(() -> KeycloakConfig.requireAccountBudgets(budgets(Duration.ofSeconds(6),
                 Duration.ofMillis(199)), min)).hasMessageContaining("app.auth.budget.sign-out-everywhere");
+        com.dotran.oms.auth.application.AuthBudgets shortPassword = new com.dotran.oms.auth.application.AuthBudgets(
+                Duration.ofSeconds(4), Duration.ofSeconds(3), Duration.ofSeconds(5), Duration.ofSeconds(6),
+                Duration.ofSeconds(4), Duration.ofMillis(7399));
+        assertThatThrownBy(() -> KeycloakConfig.requireAccountBudgets(shortPassword, min))
+                .hasMessageContaining("app.auth.budget.password");
+        // 3 × minimum-left + 7 s: the read (two GETs) and the grant, then BEFORE_RESET
+        KeycloakConfig.requireAccountBudgets(new com.dotran.oms.auth.application.AuthBudgets(Duration.ofSeconds(4),
+                Duration.ofSeconds(3), Duration.ofSeconds(5), Duration.ofSeconds(6), Duration.ofSeconds(4),
+                Duration.ofMillis(7600)), min);
+        assertThatThrownBy(() -> KeycloakConfig.requireAccountBudgets(new com.dotran.oms.auth.application.AuthBudgets(
+                Duration.ofSeconds(4), Duration.ofSeconds(3), Duration.ofSeconds(5), Duration.ofSeconds(6),
+                Duration.ofSeconds(4), Duration.ofMillis(7599)), min)).hasMessageContaining("app.auth.budget.password");
+        // BEFORE_RESET (7 s) must hold 3 × minimum-left + 2 s
+        assertThatThrownBy(() -> KeycloakConfig.requireAccountBudgets(new com.dotran.oms.auth.application.AuthBudgets(
+                Duration.ofSeconds(4), Duration.ofSeconds(3), Duration.ofSeconds(5), Duration.ofSeconds(6),
+                Duration.ofSeconds(4), Duration.ofSeconds(60)), Duration.ofMillis(1700)))
+                .hasMessageContaining("app.keycloak.minimum-left");
+    }
+
+    @Test
+    @DisplayName("reset: a timeout, an I/O error or an answer over the cap after sending → unknown (IdentityProviderUnavailable, never GrantNotSent), a breaker failure")
+    void resetUnknownAfterSending() throws Exception {
+        holder.tick();
+        for (KeycloakCallException.Reason reason : new KeycloakCallException.Reason[]{
+                KeycloakCallException.Reason.TIMEOUT, KeycloakCallException.Reason.IO,
+                KeycloakCallException.Reason.TOO_LARGE, KeycloakCallException.Reason.BUDGET_SPENT}) {
+            KeycloakHttp failing = spy(http);
+            doReturn(true).when(failing).hasTimeFor(any());
+            doThrow(new KeycloakCallException(reason)).when(failing).putJson(any(), any(), any(), any());
+            KeycloakAccountAdmin failingAdmin = new KeycloakAccountAdmin(props, failing, new KeycloakErrorMapper(json),
+                    holder, signUpBreaker, accountBreaker, Duration.ofSeconds(10), new KeycloakCallMetrics(registry),
+                    json);
+            assertThatThrownBy(() -> failingAdmin.resetPassword(UserId.of(ID),
+                    NewPassword.of(PW, Handle.parse("new.owner")), deadline())).as(reason.name())
+                    .isExactlyInstanceOf(IdentityProviderUnavailableException.class);
+        }
+        assertThat(accountBreaker.getMetrics().getNumberOfFailedCalls()).isEqualTo(4);
     }
 
     private static com.dotran.oms.auth.application.AuthBudgets budgets(Duration signUp, Duration everywhere) {
         return new com.dotran.oms.auth.application.AuthBudgets(Duration.ofSeconds(4), Duration.ofSeconds(3),
-                Duration.ofSeconds(5), signUp, everywhere);
+                Duration.ofSeconds(5), signUp, everywhere, Duration.ofSeconds(12));
     }
 
     @Test

@@ -32,7 +32,8 @@ import java.util.Set;
  * session actions) and {@code keycloak-account} for the session actions. The outcome is recorded by hand:
  * <ul>
  *   <li>success: an answer the operation expects, about the user and not about Keycloak's health: for create 201,
- *       409 and a password-policy 400; for sign out everywhere 204 and 403/404 (a user the admin client cannot see);</li>
+ *       409 and a password-policy 400; for sign out everywhere 204 and 403/404 (a user the admin client cannot see);
+ *       for the password reset 204, a password-policy 400 (history included) and 403/404;</li>
  *   <li>failure: 429, 5xx, I/O, timeout, an answer over the cap, and any other answer (a misconfiguration: ERROR and
  *       {@code auth.keycloak.misconfigured}). A 403 to create is one: the body is fixed, so only a broken {@code staff}
  *       permission causes it (the platform admin's handle answers 409, pinned by {@code AccountActionsIT});</li>
@@ -46,6 +47,7 @@ class KeycloakAccountAdmin implements AccountAdmin {
 
     static final String OP_CREATE = "sign_up";
     static final String OP_SIGN_OUT_EVERYWHERE = "sign_out_everywhere";
+    static final String OP_RESET_PASSWORD = "reset_password";
     static final String STAFF_GROUP = "/staff";
     private static final Duration RETRY_AFTER = Duration.ofSeconds(5);
     private static final Duration HALF_OPEN_RETRY_AFTER = Duration.ofSeconds(1);
@@ -133,6 +135,38 @@ class KeycloakAccountAdmin implements AccountAdmin {
 
     private static final Set<Kind> CREATE_ANSWERS = EnumSet.of(Kind.OK, Kind.CONFLICT, Kind.PASSWORD_POLICY);
     private static final Set<Kind> SIGN_OUT_ANSWERS = EnumSet.of(Kind.OK, Kind.NOT_VISIBLE);
+    private static final Set<Kind> RESET_ANSWERS = EnumSet.of(Kind.OK, Kind.PASSWORD_POLICY, Kind.NOT_VISIBLE);
+
+    @Override
+    public void resetPassword(UserId userId, NewPassword password, Deadline deadline) {
+        if (!StaffUserId.isValid(userId.getValue())) {
+            throw new AccountNotVisibleException(); // never put into a URL
+        }
+        ObjectNode body = json.createObjectNode();
+        body.put("type", "password");
+        body.put("value", password.value());
+        body.put("temporary", false);
+        byte[] bytes;
+        try {
+            bytes = json.writeValueAsBytes(body);
+        } catch (Exception e) {
+            throw new AdminWriteRefusedException("SERIALIZATION", RETRY_AFTER); // never with a message: it holds the body
+        }
+        Answer answer = writeAs(true, OP_RESET_PASSWORD, accountBreaker,
+                props.adminUri("/users/" + userId.getValue() + "/reset-password"), bytes, deadline, RESET_ANSWERS);
+        switch (answer.kind()) {
+            case OK -> metrics.call(OP_RESET_PASSWORD, "ok");
+            case PASSWORD_POLICY -> {
+                metrics.call(OP_RESET_PASSWORD, "password_policy");
+                throw new PasswordPolicyException();
+            }
+            case NOT_VISIBLE -> {
+                metrics.call(OP_RESET_PASSWORD, "not_visible");
+                throw new AccountNotVisibleException();
+            }
+            default -> throw new IllegalStateException("unhandled " + answer.kind());
+        }
+    }
 
     /** A sent write answered with one of the kinds the operation expects. */
     private record Answer(Kind kind, KeycloakResponse response) {
@@ -144,6 +178,12 @@ class KeycloakAccountAdmin implements AccountAdmin {
      */
     private Answer write(String op, CircuitBreaker breaker, URI uri, byte[] body, Deadline deadline,
                          Set<Kind> expected) {
+        return writeAs(false, op, breaker, uri, body, deadline, expected);
+    }
+
+    /** {@link #write} as a POST, or as a PUT when {@code put}. */
+    private Answer writeAs(boolean put, String op, CircuitBreaker breaker, URI uri, byte[] body, Deadline deadline,
+                           Set<Kind> expected) {
         String token = adminToken.current().orElse(null);
         if (token == null) {
             metrics.call(op, "no_admin_token");
@@ -161,7 +201,7 @@ class KeycloakAccountAdmin implements AccountAdmin {
         long start = System.nanoTime();
         KeycloakResponse response;
         try {
-            response = http.postJson(uri, token, body, deadline);
+            response = put ? http.putJson(uri, token, body, deadline) : http.postJson(uri, token, body, deadline);
         } catch (KeycloakCallException e) {
             if (e.reason() == KeycloakCallException.Reason.NO_TIME_LEFT) {
                 breaker.releasePermission(); // checked before sending: nothing was sent

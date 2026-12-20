@@ -116,6 +116,12 @@ class KeycloakHttp {
         return call(builder, deadline);
     }
 
+    /** A PUT of a JSON body with a bearer token, under the same deadline, cap and no-redirect rules. */
+    KeycloakResponse putJson(URI uri, String bearer, byte[] json, Deadline deadline) throws KeycloakCallException {
+        return call(HttpRequest.newBuilder(uri).header("Authorization", "Bearer " + bearer)
+                .header("Content-Type", "application/json").PUT(HttpRequest.BodyPublishers.ofByteArray(json)), deadline);
+    }
+
     private KeycloakResponse call(HttpRequest.Builder builder, Deadline deadline) throws KeycloakCallException {
         Duration left = deadline.remaining();
         if (left.compareTo(minimumLeft) < 0) {

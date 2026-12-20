@@ -1,5 +1,6 @@
 package com.dotran.oms.auth.infrastructure.keycloak;
 
+import com.dotran.oms.auth.domain.model.Handle;
 import com.dotran.oms.auth.application.Deadline;
 import com.dotran.oms.auth.application.exception.IdentityProviderUnavailableException;
 import com.dotran.oms.auth.application.port.out.AccountDirectory;
@@ -14,7 +15,7 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
- * The account read of sign-in (PR 1b): {@code GET users/{id}} then {@code GET users/{id}/role-mappings/realm/composite}
+ * The account read of sign-in (step 5) and change password (step 2, which also takes the handle from it): {@code GET users/{id}} then {@code GET users/{id}/role-mappings/realm/composite}
  * with the admin token the scheduler holds. Feeds <b>no</b> circuit breaker and never drops the held token: these calls
  * run only after a correct password, so their outcomes must not change what any later request gets (plan, step 5).
  */
@@ -74,7 +75,7 @@ class KeycloakAccountDirectory implements AccountDirectory {
             throw unavailable("MISCONFIGURED");
         }
         metrics.call(OP, "ok");
-        return new StaffAccount(userId, platformAdmin);
+        return new StaffAccount(userId, platformAdmin, handleOf(user.body()));
     }
 
     private KeycloakResponse get(String path, String token, Deadline deadline) {
@@ -109,6 +110,16 @@ class KeycloakAccountDirectory implements AccountDirectory {
                 metrics.call(OP, "misconfigured");
                 throw unavailable("MISCONFIGURED");
             }
+        }
+    }
+
+    /** The user's {@code username} as a handle; null when there is none this service accepts. */
+    private Handle handleOf(byte[] body) {
+        try {
+            JsonNode username = json.readTree(body).get("username");
+            return username == null || !username.isTextual() ? null : Handle.parse(username.asText());
+        } catch (Exception e) {
+            return null; // never the value: it is a handle
         }
     }
 

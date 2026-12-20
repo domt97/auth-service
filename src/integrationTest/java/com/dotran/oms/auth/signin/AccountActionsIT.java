@@ -26,10 +26,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Sign-up and sign out everywhere through the service against a real Keycloak 26.8.2 (the realm of the development
  * repo): a new user lands in {@code staff} and can sign in; a taken handle, the platform admin's handle and the loser
  * of two simultaneous sign-ups get 409; the realm's password policy answers the 400 shape the adapter reads, and
- * leaves no user; sign out everywhere ends every session; a platform admin's is a 204 that changes nothing.
+ * leaves no user; sign out everywhere ends every session; a platform admin's is a 204 that changes nothing. Change
+ * password: the old password and every old session stop working, the history answers 422, a wrong current password
+ * 422 until the counter answers 429, a platform admin's id 401.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "management.server.port=0")
-@DisplayName("Sign-up and sign out everywhere against a real Keycloak")
+@DisplayName("Sign-up, sign out everywhere and change password against a real Keycloak")
 class AccountActionsIT {
 
     private static final String PW = "it-sign-up-password-1";
@@ -82,6 +84,11 @@ class AccountActionsIT {
 
     private HttpResponse<String> signOutEverywhere(String userId) throws Exception {
         return post("/internal/v1/auth/users/" + userId + "/sessions/sign-out", "{}", false);
+    }
+
+    private HttpResponse<String> changePassword(String userId, String current, String next) throws Exception {
+        return post("/internal/v1/auth/users/" + userId + "/password", "{\"currentPassword\":\"" + current
+                + "\",\"newPassword\":\"" + next + "\"}", true);
     }
 
     private HttpResponse<String> refresh(String refreshToken) throws Exception {
@@ -209,5 +216,62 @@ class AccountActionsIT {
     private static String adminHandle() throws Exception {
         return JSON.readTree(SignInContainers.admin("GET", "/users/" + SignInContainers.ADMIN_ID, null).body())
                 .get("username").asText();
+    }
+
+    @Test
+    @DisplayName("change password: 200 CHANGED with a working session; the old password and both old sessions refused; one session left; the new password signs in")
+    void changePasswordEndsTheRest() throws Exception {
+        String handle = handle();
+        String id = JSON.readTree(signUp(handle, PW).body()).get("userId").asText();
+        String first = JSON.readTree(signIn(handle, PW).body()).get("refreshToken").asText();
+        String second = JSON.readTree(signIn(handle, PW).body()).get("refreshToken").asText();
+        String next = "it-changed-password-2";
+        HttpResponse<String> changed = changePassword(id, PW, next);
+        assertThat(changed.statusCode()).as(changed.body()).isEqualTo(200);
+        JsonNode body = JSON.readTree(changed.body());
+        assertThat(body.get("outcome").asText()).isEqualTo("CHANGED");
+        assertThat(body.get("otherSessionsSignedOut").asBoolean()).isTrue();
+        assertThat(SignInContainers.sessions(id)).as("only the new session").isEqualTo(1);
+        assertThat(refresh(first).statusCode()).isEqualTo(401);
+        assertThat(refresh(second).statusCode()).isEqualTo(401);
+        assertThat(refresh(body.get("refreshToken").asText()).statusCode()).isEqualTo(200);
+        assertThat(signIn(handle, PW).statusCode()).isEqualTo(401);
+        assertThat(signIn(handle, next).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    @DisplayName("change password back to a recent one: Keycloak's history answer (pinned) → 422 PASSWORD_POLICY, nothing changed, sessions kept")
+    void history() throws Exception {
+        String handle = handle();
+        String id = JSON.readTree(signUp(handle, PW).body()).get("userId").asText();
+        String next = "it-history-password-3";
+        HttpResponse<String> first = changePassword(id, PW, next);
+        assertThat(first.statusCode()).isEqualTo(200);
+        assertThat(JSON.readTree(first.body()).get("outcome").asText()).isEqualTo("CHANGED");
+        String kept = JSON.readTree(first.body()).get("refreshToken").asText();
+        HttpResponse<String> back = changePassword(id, next, PW);
+        assertThat(back.statusCode()).as(back.body()).isEqualTo(422);
+        assertThat(JSON.readTree(back.body()).get("code").asText()).isEqualTo("PASSWORD_POLICY");
+        assertThat(refresh(kept).statusCode()).as("the session from the first change was kept").isEqualTo(200);
+        assertThat(signIn(handle, next).statusCode()).as("the password did not change").isEqualTo(200);
+    }
+
+    @Test
+    @DisplayName("a wrong current password: 422 CURRENT_PASSWORD_INVALID five times, then 429 from the sign-in counter; a platform admin's id → 401 SESSION_ENDED")
+    void wrongCurrentAndNotStaff() throws Exception {
+        String handle = handle();
+        String id = JSON.readTree(signUp(handle, PW).body()).get("userId").asText();
+        for (int i = 1; i <= 5; i++) {
+            HttpResponse<String> wrong = changePassword(id, "not-the-password-" + i, "it-never-applied-9");
+            assertThat(wrong.statusCode()).as(wrong.body()).isEqualTo(422);
+            assertThat(JSON.readTree(wrong.body()).get("code").asText()).isEqualTo("CURRENT_PASSWORD_INVALID");
+        }
+        HttpResponse<String> limited = changePassword(id, PW, "it-never-applied-9");
+        assertThat(limited.statusCode()).isEqualTo(429);
+        assertThat(limited.headers().firstValue("Retry-After")).isPresent();
+        HttpResponse<String> admin = changePassword(SignInContainers.ADMIN_ID, PW, "it-never-applied-9");
+        assertThat(admin.statusCode()).isEqualTo(401);
+        assertThat(JSON.readTree(admin.body()).get("code").asText()).isEqualTo("SESSION_ENDED");
+        assertThat(SignInContainers.sessions(SignInContainers.ADMIN_ID)).isZero();
     }
 }

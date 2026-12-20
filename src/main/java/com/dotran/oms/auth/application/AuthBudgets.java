@@ -7,11 +7,11 @@ import java.time.Duration;
  * must be longer. Sign-in's account check ends by its floor; the grant may use the whole sign-in budget.
  */
 public record AuthBudgets(Duration refresh, Duration signOut, Duration signIn, Duration signUp,
-                          Duration signOutEverywhere) {
+                          Duration signOutEverywhere, Duration password) {
 
     public AuthBudgets {
         if (!positive(refresh) || !positive(signOut) || !positive(signIn) || !positive(signUp)
-                || !positive(signOutEverywhere)) {
+                || !positive(signOutEverywhere) || !positive(password)) {
             throw new IllegalArgumentException("budgets must be positive");
         }
     }

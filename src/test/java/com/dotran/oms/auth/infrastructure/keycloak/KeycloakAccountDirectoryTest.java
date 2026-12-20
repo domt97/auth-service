@@ -87,6 +87,19 @@ class KeycloakAccountDirectoryTest {
     }
 
     @Test
+    @DisplayName("the username becomes the handle; none, not text or not a valid handle → null (never an error)")
+    void handle() {
+        holder.tick();
+        roles(200, "[]");
+        for (String[] c : new String[][]{{"\"username\":\"owner.one\"", "owner.one"}, {"\"username\":\"Owner\"", "owner"},
+                {"\"username\":7", null}, {"\"username\":\"bad name\"", null}, {"\"x\":1", null}}) {
+            server.on(USER_PATH, (ex, b) -> StubHttpServer.respond(ex, 200, "{\"id\":\"" + ID + "\"," + c[0] + "}"));
+            StaffAccount account = (StaffAccount) directory.read(UserId.of(ID), deadline());
+            assertThat(account.handle() == null ? null : account.handle().value()).as(c[0]).isEqualTo(c[1]);
+        }
+    }
+
+    @Test
     @DisplayName("403 or 404 → not visible (outside staff)")
     void notVisible() {
         holder.tick();

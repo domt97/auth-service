@@ -40,4 +40,15 @@ public interface AuthMetrics {
 
     /** {@code auth.sign_out_everywhere{outcome}}. */
     void signOutEverywhere(SignOutEverywhereOutcome outcome);
+
+    enum PasswordChangeOutcome {
+        CHANGED, CHANGED_SIGNED_OUT, UNKNOWN, NOT_STAFF, INVALID_INPUT, PASSWORD_POLICY, CURRENT_PASSWORD_INVALID,
+        RATE_LIMITED, UNAVAILABLE
+    }
+
+    /** {@code auth.password_change{outcome}}. {@code unknown}: alert on any. */
+    void passwordChange(PasswordChangeOutcome outcome);
+
+    /** {@code auth.password.sign_out_failed}: a changed password left other sessions open (BR-USR-11). Alert on any. */
+    void passwordSignOutFailed();
 }

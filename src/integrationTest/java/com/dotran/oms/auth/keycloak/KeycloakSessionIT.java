@@ -172,7 +172,8 @@ class KeycloakSessionIT {
     void accountRead() {
         await().atMost(Duration.ofSeconds(20)).untilAsserted(() ->
                 assertThat(accounts.read(UserId.of(OWNER_ID), Deadline.after(Clock.systemUTC(), Duration.ofSeconds(3))))
-                        .isEqualTo(new StaffAccount(UserId.of(OWNER_ID), false)));
+                        .isEqualTo(new StaffAccount(UserId.of(OWNER_ID), false,
+                                com.dotran.oms.auth.domain.model.Handle.parse("owner"))));
         assertThat(accounts.read(UserId.of(ADMIN_ID), Deadline.after(Clock.systemUTC(), Duration.ofSeconds(3))))
                 .isEqualTo(new NotVisible(UserId.of(ADMIN_ID)));
     }

@@ -78,6 +78,9 @@ abstract class SecretLoggingTestBase {
     static final String PW_SU_POLICY = "PWSUPOLICY-SECRET-y6u7";
     static final String PW_SU_FAIL = "PWSUFAIL-SECRET-i8o9";
     static final String PW_SU_SHORT = "PWSHORT-x1";
+    static final String PW_CP_NEW = "PWCPNEW-SECRET-z1x2c3";
+    static final String PW_CP_HISTORY = "PWCPHIST-SECRET-v4b5n6";
+    static final String PW_CP_UNKNOWN = "PWCPUNK-SECRET-m7m8m9";
 
     static final StubHttpServer KEYCLOAK;
     static final RSAKey KEY;
@@ -103,7 +106,7 @@ abstract class SecretLoggingTestBase {
             KEYCLOAK.on("/realms/oms/protocol/openid-connect/certs", (ex, b) -> StubHttpServer.respond(ex, 200, jwks));
             KEYCLOAK.on("/realms/oms/protocol/openid-connect/token", (ex, body) -> {
                 if (body.contains("grant_type=password")) {
-                    if (body.contains(PW_OK)) {
+                    if (body.contains(PW_OK) || body.contains(PW_CP_NEW)) {
                         StubHttpServer.respond(ex, 200, grantOk);
                     } else if (body.contains(PW_NOT_STAFF)) {
                         StubHttpServer.respond(ex, 200, grantNotStaff);
@@ -145,6 +148,17 @@ abstract class SecretLoggingTestBase {
                 }
             });
             KEYCLOAK.on("/admin/realms/oms/users/" + USER + "/logout", (ex, b) -> StubHttpServer.respond(ex, 204, ""));
+            // change password: the answers echo the password sent
+            KEYCLOAK.on("/admin/realms/oms/users/" + USER + "/reset-password", (ex, body) -> {
+                if (body.contains(PW_CP_NEW)) {
+                    StubHttpServer.respond(ex, 204, "");
+                } else if (body.contains(PW_CP_HISTORY)) {
+                    StubHttpServer.respond(ex, 400, "{\"error\":\"invalidPasswordHistoryMessage\","
+                            + "\"error_description\":\"Invalid password " + PW_CP_HISTORY + "\"}");
+                } else {
+                    StubHttpServer.respond(ex, 500, "{\"error\":\"unknown_error " + PW_CP_UNKNOWN + "\"}");
+                }
+            });
             KEYCLOAK.on("/admin/realms/oms/users/" + USER_SOE_FAIL + "/logout",
                     (ex, b) -> StubHttpServer.respond(ex, 502, "{\"error\":\"bad gateway\"}"));
             KEYCLOAK.on("/admin/realms/oms/users/" + USER_NOT_STAFF, (ex, b) -> StubHttpServer.respond(ex, 403,
@@ -224,7 +238,10 @@ abstract class SecretLoggingTestBase {
                 .contains("POST /internal/v1/auth/users 201").contains("POST /internal/v1/auth/users 409")
                 .contains("POST /internal/v1/auth/users 422").contains("POST /internal/v1/auth/users 503")
                 .contains("event=SIGN_UP_REFUSED reason=HANDLE_TAKEN")
-                .contains("/sessions/sign-out 204").contains("/sessions/sign-out 503");
+                .contains("/sessions/sign-out 204").contains("/sessions/sign-out 503")
+                .contains("/password 200").contains("/password 422").contains("/password 503")
+                .contains("event=PASSWORD_CHANGE_REFUSED reason=CURRENT_PASSWORD_INVALID")
+                .contains("event=PASSWORD_CHANGE_REFUSED reason=PASSWORD_POLICY");
         String accessPayload = ACCESS_TOKEN.split("\\.")[1];
         String gatewaySignature = GATEWAY_TOKEN.substring(GATEWAY_TOKEN.lastIndexOf('.') + 1);
         for (String secret : List.of(TOKEN_SECRET, ADMIN_SECRET, ADMIN_TOKEN, RT_OK, RT_ENDED, RT_FAIL, RT_NEW,
@@ -232,7 +249,7 @@ abstract class SecretLoggingTestBase {
                 WRONG_AZP_TOKEN, Base64.getEncoder().encodeToString(TOKEN_SECRET.getBytes(StandardCharsets.UTF_8)),
                 RT_NOT_STAFF, ACCESS_NOT_STAFF, LIMITER_KEY, H_OK, H_WRONG, H_FAIL, H_NOT_STAFF, PW_OK,
                 PW_WRONG, PW_FAIL, PW_NOT_STAFF, PW_MALFORMED, H_SU_OK, H_SU_TAKEN, H_SU_POLICY, H_SU_FAIL, PW_SU_OK,
-                PW_SU_TAKEN, PW_SU_POLICY, PW_SU_FAIL, PW_SU_SHORT)) {
+                PW_SU_TAKEN, PW_SU_POLICY, PW_SU_FAIL, PW_SU_SHORT, PW_CP_NEW, PW_CP_HISTORY, PW_CP_UNKNOWN)) {
             assertThat(all).as("a secret in the log").doesNotContain(secret);
         }
         for (String line : all.split("\\R")) {
@@ -289,6 +306,28 @@ abstract class SecretLoggingTestBase {
                 HttpRequest.BodyPublishers.ofString("{}")).statusCode()).isEqualTo(204);
         assertThat(post("/internal/v1/auth/users/" + USER_SOE_FAIL + "/sessions/sign-out", GATEWAY_TOKEN,
                 "application/json", HttpRequest.BodyPublishers.ofString("{}")).statusCode()).isEqualTo(503);
+        HttpResponse<String> changed = changePassword(PW_OK, PW_CP_NEW);
+        assertThat(changed.statusCode()).isEqualTo(200);
+        assertThat(changed.body()).contains("\"outcome\":\"CHANGED\"");
+        assertThat(changePassword(PW_WRONG, PW_CP_NEW).statusCode()).isEqualTo(422);
+        assertThat(changePassword(PW_OK, PW_CP_HISTORY).statusCode()).isEqualTo(422);
+        assertThat(changePassword(PW_OK, PW_SU_SHORT).statusCode()).isEqualTo(422);
+        HttpResponse<String> unknown = changePassword(PW_OK, PW_CP_UNKNOWN);
+        assertThat(unknown.statusCode()).isEqualTo(503);
+        assertThat(unknown.body()).contains("PASSWORD_CHANGE_UNKNOWN");
+        assertThat(post("/internal/v1/auth/users/" + USER + "/password", GATEWAY_TOKEN, "application/json",
+                HttpRequest.BodyPublishers.ofString("{\"currentPassword\":\"" + PW_OK + "\",\"newPassword\":\""
+                        + PW_CP_NEW)).statusCode()).isEqualTo(400);
+    }
+
+    private HttpResponse<String> changePassword(String current, String next) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(
+                        URI.create("http://localhost:" + port + "/internal/v1/auth/users/" + USER + "/password"))
+                .timeout(Duration.ofSeconds(15)).header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + GATEWAY_TOKEN).header("X-Oms-Client-Ip", CLIENT_IP)
+                .POST(HttpRequest.BodyPublishers.ofString("{\"currentPassword\":\"" + current
+                        + "\",\"newPassword\":\"" + next + "\"}")).build();
+        return http.send(request, HttpResponse.BodyHandlers.ofString());
     }
 
     private HttpResponse<String> signUp(String username, String password) throws Exception {

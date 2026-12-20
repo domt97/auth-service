@@ -48,7 +48,7 @@ class AccountServicesTest {
     private final AuthMetrics metrics = mock(AuthMetrics.class);
     private final MutableClock clock = new MutableClock(Instant.parse("2026-12-20T10:00:00Z"));
     private final AuthBudgets budgets = new AuthBudgets(Duration.ofSeconds(4), Duration.ofSeconds(3),
-            Duration.ofSeconds(5), Duration.ofSeconds(6), Duration.ofSeconds(4));
+            Duration.ofSeconds(5), Duration.ofSeconds(6), Duration.ofSeconds(4), Duration.ofSeconds(12));
     private final ClientIp ip = ClientIp.parse("203.0.113.7");
 
     @Nested

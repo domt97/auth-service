@@ -64,6 +64,8 @@ app:
       sign-in: ${AUTH_SIGN_IN_BUDGET:PT5S}
       sign-up: ${AUTH_SIGN_UP_BUDGET:PT6S}
       sign-out-everywhere: ${AUTH_SIGN_OUT_EVERYWHERE_BUDGET:PT4S}
+      # Account read, current-password grant, then at least 7 s for the reset, a sign-out and the new grant.
+      password: ${AUTH_PASSWORD_BUDGET:PT12S}
     sign-in:
       # Every refused sign-in takes at least this long from the start of the request (CredentialFailureFloor). Keep it
       # at >= 1.5 x the p99 of the longest refused path (auth.sign_in.refusal.work; SignInTimingIT prints it). It also

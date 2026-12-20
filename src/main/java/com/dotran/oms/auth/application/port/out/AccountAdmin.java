@@ -27,4 +27,11 @@ public interface AccountAdmin {
 
     /** Ends every session of the user. */
     void signOutEverywhere(UserId userId, Deadline deadline);
+
+    /**
+     * Sets the user's password ({@code temporary: false}); Keycloak applies the realm policy, its history included
+     * ({@link com.dotran.oms.auth.domain.exception.PasswordPolicyException}). A user outside {@code staff}:
+     * {@link com.dotran.oms.auth.application.exception.AccountNotVisibleException}.
+     */
+    void resetPassword(UserId userId, NewPassword password, Deadline deadline);
 }

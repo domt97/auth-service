@@ -1,5 +1,9 @@
 package com.dotran.oms.auth.infrastructure.config;
 
+import com.dotran.oms.auth.infrastructure.keycloak.KeycloakProperties;
+import com.dotran.oms.auth.application.port.out.AccountAdmin;
+import com.dotran.oms.auth.application.service.ChangePasswordService;
+import com.dotran.oms.auth.application.port.in.ChangePasswordUseCase;
 import com.dotran.oms.auth.application.AuthBudgets;
 import com.dotran.oms.auth.application.CredentialFailureFloor;
 import com.dotran.oms.auth.application.port.in.SignInUseCase;
@@ -39,8 +43,9 @@ public class ApplicationConfig {
                             @Value("${app.auth.budget.sign-out:PT3S}") Duration signOut,
                             @Value("${app.auth.budget.sign-in:PT5S}") Duration signIn,
                             @Value("${app.auth.budget.sign-up:PT6S}") Duration signUp,
-                            @Value("${app.auth.budget.sign-out-everywhere:PT4S}") Duration signOutEverywhere) {
-        return new AuthBudgets(refresh, signOut, signIn, signUp, signOutEverywhere);
+                            @Value("${app.auth.budget.sign-out-everywhere:PT4S}") Duration signOutEverywhere,
+                            @Value("${app.auth.budget.password:PT12S}") Duration password) {
+        return new AuthBudgets(refresh, signOut, signIn, signUp, signOutEverywhere, password);
     }
 
     /**
@@ -78,6 +83,16 @@ public class ApplicationConfig {
                                                   AuthMetrics metrics) {
         return new CredentialFailureFloor(floor, clock, d -> Thread.sleep(d.toMillis(), d.toNanosPart() % 1_000_000),
                 metrics);
+    }
+
+    @Bean
+    ChangePasswordUseCase changePasswordService(AccountDirectory accounts, AccountAdmin admin, IdentityProvider idp,
+                                                SignInLimiter limiter, AuditLog audit, AuthMetrics metrics,
+                                                AuthBudgets budgets, LimiterProperties limits,
+                                                KeycloakProperties keycloak, ThreadPoolTaskExecutor sessionEndExecutor,
+                                                Clock clock) {
+        return new ChangePasswordService(accounts, admin, idp, limiter, audit, metrics, budgets,
+                limits.getMaxAttempts(), keycloak.getMinimumLeft(), sessionEndExecutor, clock);
     }
 
     @Bean
