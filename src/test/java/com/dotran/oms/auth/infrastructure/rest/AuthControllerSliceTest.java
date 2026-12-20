@@ -1,5 +1,11 @@
 package com.dotran.oms.auth.infrastructure.rest;
 
+import static org.mockito.ArgumentMatchers.argThat;
+import com.dotran.oms.auth.application.port.in.PasswordChange;
+import com.dotran.oms.auth.application.exception.GrantNotSentException;
+import com.dotran.oms.auth.application.exception.PasswordChangeUnknownException;
+import com.dotran.oms.auth.application.exception.CurrentPasswordInvalidException;
+import com.dotran.oms.auth.application.port.in.ChangePasswordUseCase;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import com.dotran.oms.auth.domain.exception.InvalidInputException;
 import com.dotran.oms.auth.domain.exception.PasswordPolicyException;
@@ -84,6 +90,8 @@ class AuthControllerSliceTest {
     private SignUpUseCase signUp;
     @MockBean
     private SignOutEverywhereUseCase signOutEverywhere;
+    @MockBean
+    private ChangePasswordUseCase changePassword;
 
     private static RequestPostProcessor client(String azp) {
         return SecurityMockMvcRequestPostProcessors.jwt().jwt(j -> {
@@ -374,5 +382,101 @@ class AuthControllerSliceTest {
         mvc.perform(json(post(SIGN_OUT_EVERYWHERE), "{}").with(client("oms-auth"))).andExpect(status().isForbidden());
         mvc.perform(post(SIGN_OUT_EVERYWHERE).with(client("oms-gateway"))).andExpect(status().isUnsupportedMediaType());
         verifyNoInteractions(signUp, signOutEverywhere);
+    }
+
+    private static final String CHANGE_PASSWORD = "/internal/v1/auth/users/" + USER + "/password";
+    private static final String NEW_PASSWORD = "new-SECRET-pw-2718";
+
+    private MockHttpServletRequestBuilder changeRequest(String body, String ip) {
+        MockHttpServletRequestBuilder b = json(post(CHANGE_PASSWORD), body);
+        return ip == null ? b : b.header("X-Oms-Client-Ip", ip);
+    }
+
+    private static String passwords(String current, String next) {
+        return "{\"currentPassword\":" + (current == null ? "null" : "\"" + current + "\"")
+                + ",\"newPassword\":" + (next == null ? "null" : "\"" + next + "\"") + "}";
+    }
+
+    @Test
+    @DisplayName("change password: 200 CHANGED with the new tokens; CHANGED_SIGNED_OUT without any token field; both passwords and the address reach the use case")
+    void changePasswordOk() throws Exception {
+        TokenGrant grant = new TokenGrant(UserId.of(USER), "owner", AccessToken.of("at-NEW"), 300,
+                RefreshToken.of("rt-NEW"), 1800);
+        when(changePassword.changePassword(eq(UserId.of(USER)), argThat(p -> p.value().equals(PASSWORD)),
+                eq(NEW_PASSWORD), eq(ClientIp.parse("203.0.113.7"))))
+                .thenReturn(new PasswordChange(PasswordChange.Outcome.CHANGED, true, grant));
+        mvc.perform(changeRequest(passwords(PASSWORD, NEW_PASSWORD), "203.0.113.7").with(client("oms-gateway")))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.outcome").value("CHANGED"))
+                .andExpect(jsonPath("$.otherSessionsSignedOut").value(true))
+                .andExpect(jsonPath("$.accessToken").value("at-NEW")).andExpect(jsonPath("$.accessExpiresIn").value(300))
+                .andExpect(jsonPath("$.refreshToken").value("rt-NEW")).andExpect(jsonPath("$.refreshExpiresIn").value(1800));
+        when(changePassword.changePassword(any(), any(), any(), any()))
+                .thenReturn(new PasswordChange(PasswordChange.Outcome.CHANGED_SIGNED_OUT, false, null));
+        String body = mvc.perform(changeRequest(passwords(PASSWORD, NEW_PASSWORD), "203.0.113.7")
+                        .with(client("oms-gateway")))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(body).isEqualTo("{\"outcome\":\"CHANGED_SIGNED_OUT\",\"otherSessionsSignedOut\":false}");
+    }
+
+    @Test
+    @DisplayName("change password: the controller's 400s come before the use case (address, path id, current password); nothing echoed")
+    void changePasswordInput() throws Exception {
+        mvc.perform(changeRequest(passwords(PASSWORD, NEW_PASSWORD), null).with(client("oms-gateway")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("clientIp is invalid"));
+        mvc.perform(json(post("/internal/v1/auth/users/user-1/password"), passwords(PASSWORD, NEW_PASSWORD))
+                        .header("X-Oms-Client-Ip", "203.0.113.7").with(client("oms-gateway")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("userId is invalid"));
+        String missing = mvc.perform(changeRequest(passwords(null, NEW_PASSWORD), "203.0.113.7")
+                        .with(client("oms-gateway")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("currentPassword is invalid"))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(missing).doesNotContain(NEW_PASSWORD);
+        verifyNoInteractions(changePassword);
+        mvc.perform(changeRequest(passwords(PASSWORD, NEW_PASSWORD), "203.0.113.7")).andExpect(status().isUnauthorized());
+        mvc.perform(changeRequest(passwords(PASSWORD, NEW_PASSWORD), "203.0.113.7").with(client("oms-auth")))
+                .andExpect(status().isForbidden());
+        verifyNoInteractions(changePassword);
+    }
+
+    /**
+     * Contract (decision D1): the gateway keeps the session only on these (status, code) pairs, which all mean "the
+     * password did not change"; anything else, 503 PASSWORD_CHANGE_UNKNOWN first, means "maybe changed". A new
+     * "not changed" answer must be added here and in the gateway's list together.
+     */
+    @Test
+    @DisplayName("change password, D1 contract: every 'not changed' answer is one of the gateway's allow-list; PASSWORD_CHANGE_UNKNOWN is not on it")
+    void changePasswordAllowList() throws Exception {
+        java.util.Set<String> allowList = java.util.Set.of("400 VALIDATION", "401 SESSION_ENDED",
+                "422 CURRENT_PASSWORD_INVALID", "422 PASSWORD_POLICY", "429 RATE_LIMITED", "503 AUTH_UNAVAILABLE");
+        java.util.Map<RuntimeException, String> notChanged = new java.util.LinkedHashMap<>();
+        notChanged.put(new InvalidInputException("newPassword"), "400 VALIDATION");
+        notChanged.put(new SessionEndedException(), "401 SESSION_ENDED");
+        notChanged.put(new CurrentPasswordInvalidException(), "422 CURRENT_PASSWORD_INVALID");
+        notChanged.put(new PasswordPolicyException(), "422 PASSWORD_POLICY");
+        notChanged.put(new RateLimitedException(Duration.ofMinutes(3)), "429 RATE_LIMITED");
+        notChanged.put(new IdentityProviderUnavailableException("X", Duration.ofSeconds(5)), "503 AUTH_UNAVAILABLE");
+        notChanged.put(new GrantNotSentException("X", Duration.ofSeconds(1)), "503 AUTH_UNAVAILABLE");
+        notChanged.put(new AdminWriteRefusedException("X", Duration.ofSeconds(5)), "503 AUTH_UNAVAILABLE");
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (var e : notChanged.entrySet()) {
+            doThrow(e.getKey()).when(changePassword).changePassword(any(), any(), any(), any());
+            var response = mvc.perform(changeRequest(passwords(PASSWORD, NEW_PASSWORD), "203.0.113.7")
+                    .with(client("oms-gateway"))).andReturn().getResponse();
+            String pair = response.getStatus() + " " + com.jayway.jsonpath.JsonPath.read(
+                    response.getContentAsString(), "$.code");
+            assertThat(pair).as(e.getKey().getClass().getSimpleName()).isEqualTo(e.getValue());
+            assertThat(response.getContentAsString()).doesNotContain(PASSWORD).doesNotContain(NEW_PASSWORD);
+            seen.add(pair);
+        }
+        assertThat(seen).isEqualTo(allowList);
+
+        doThrow(new PasswordChangeUnknownException(Duration.ofSeconds(5)))
+                .when(changePassword).changePassword(any(), any(), any(), any());
+        mvc.perform(changeRequest(passwords(PASSWORD, NEW_PASSWORD), "203.0.113.7").with(client("oms-gateway")))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("PASSWORD_CHANGE_UNKNOWN"))
+                .andExpect(header().string("Retry-After", "5"));
+        assertThat(allowList).doesNotContain("503 PASSWORD_CHANGE_UNKNOWN");
     }
 }

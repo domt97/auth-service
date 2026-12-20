@@ -32,4 +32,10 @@ public class Slf4jAuditLog implements AuditLog {
     public void signUpRefused(SignUpReason reason, ClientIp clientIp) {
         AUDIT.info("event=SIGN_UP_REFUSED reason={} clientIp={}", reason, clientIp.address());
     }
+
+    @Override
+    public void passwordChangeRefused(PasswordChangeReason reason, ClientIp clientIp, UserId userId) {
+        AUDIT.info("event=PASSWORD_CHANGE_REFUSED reason={} clientIp={} userId={}", reason, clientIp.address(),
+                userId.getValue());
+    }
 }

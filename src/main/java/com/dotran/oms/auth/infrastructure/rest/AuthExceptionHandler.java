@@ -1,5 +1,7 @@
 package com.dotran.oms.auth.infrastructure.rest;
 
+import com.dotran.oms.auth.application.exception.PasswordChangeUnknownException;
+import com.dotran.oms.auth.application.exception.CurrentPasswordInvalidException;
 import com.dotran.oms.auth.domain.exception.PasswordPolicyException;
 import com.dotran.oms.auth.application.exception.HandleTakenException;
 import com.dotran.oms.auth.application.exception.AdminWriteRefusedException;
@@ -34,11 +36,14 @@ import java.time.Instant;
  * Framework errors (405, 404, 406 ...) are an {@link ErrorResponse} with the status name as code.
  * <ul>
  *   <li>400 VALIDATION: a missing, blank or too long value, or an unreadable body (fixed message, nothing echoed);</li>
- *   <li>401 SESSION_ENDED: Keycloak answered {@code invalid_grant} to a refresh;</li>
+ *   <li>401 SESSION_ENDED: Keycloak answered {@code invalid_grant} to a refresh, or change password for a user who is
+ *       not staff or is a platform admin;</li>
  *   <li>401 INVALID_CREDENTIALS: every refused sign-in, one body whatever the reason;</li>
  *   <li>409 HANDLE_TAKEN: sign-up with a handle that exists;</li>
  *   <li>422 PASSWORD_POLICY: a new password the password rule refuses (BR-USR-09);</li>
- *   <li>429 RATE_LIMITED + Retry-After: too many sign-ins for one (handle, address);</li>
+ *   <li>422 CURRENT_PASSWORD_INVALID: change password with a wrong current password;</li>
+ *   <li>429 RATE_LIMITED + Retry-After: too many sign-ins or password changes for one (handle, address);</li>
+ *   <li>503 PASSWORD_CHANGE_UNKNOWN + Retry-After: a password reset that may have applied (decision D1);</li>
  *   <li>503 AUTH_UNAVAILABLE + Retry-After: Keycloak unavailable, misconfigured, refused the admin token, or the
  *       breaker open.</li>
  * </ul>
@@ -54,6 +59,8 @@ public class AuthExceptionHandler extends GlobalExceptionHandler {
     static final String RATE_LIMITED = "RATE_LIMITED";
     static final String HANDLE_TAKEN = "HANDLE_TAKEN";
     static final String PASSWORD_POLICY = "PASSWORD_POLICY";
+    static final String CURRENT_PASSWORD_INVALID = "CURRENT_PASSWORD_INVALID";
+    static final String PASSWORD_CHANGE_UNKNOWN = "PASSWORD_CHANGE_UNKNOWN";
     /** One wording for every endpoint (sign-in, refresh, account actions). */
     static final String UNAVAILABLE_MESSAGE = "The service is unavailable, try again later";
 
@@ -96,6 +103,22 @@ public class AuthExceptionHandler extends GlobalExceptionHandler {
     @ExceptionHandler(HandleTakenException.class)
     public ResponseEntity<ErrorResponse> handleTaken(HandleTakenException ex, HttpServletRequest request) {
         return body(HttpStatus.CONFLICT, HANDLE_TAKEN, "This username is taken", request.getRequestURI(), null);
+    }
+
+    @ExceptionHandler(CurrentPasswordInvalidException.class)
+    public ResponseEntity<ErrorResponse> currentPasswordInvalid(CurrentPasswordInvalidException ex,
+                                                                HttpServletRequest request) {
+        return body(HttpStatus.UNPROCESSABLE_ENTITY, CURRENT_PASSWORD_INVALID, "The current password is not correct",
+                request.getRequestURI(), null);
+    }
+
+    /** The reset may have applied: the gateway deletes the session (decision D1). */
+    @ExceptionHandler(PasswordChangeUnknownException.class)
+    public ResponseEntity<ErrorResponse> passwordChangeUnknown(PasswordChangeUnknownException ex,
+                                                               HttpServletRequest request) {
+        return body(HttpStatus.SERVICE_UNAVAILABLE, PASSWORD_CHANGE_UNKNOWN,
+                "The password change could not be confirmed, sign in again", request.getRequestURI(),
+                ex.retryAfter());
     }
 
     @ExceptionHandler(PasswordPolicyException.class)

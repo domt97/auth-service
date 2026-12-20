@@ -1,5 +1,9 @@
 package com.dotran.oms.auth.infrastructure.rest;
 
+import com.dotran.oms.auth.domain.exception.InvalidInputException;
+import com.dotran.oms.auth.infrastructure.rest.dto.ChangePasswordResponse;
+import com.dotran.oms.auth.infrastructure.rest.dto.ChangePasswordRequest;
+import com.dotran.oms.auth.application.port.in.ChangePasswordUseCase;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.http.HttpStatus;
 import com.dotran.oms.core.domain.id.UserId;
@@ -33,7 +37,8 @@ import org.springframework.web.bind.annotation.RestController;
  * Session and account endpoints for oms-gateway only (ADR 0009): a service token with audience {@code oms-auth-internal} and
  * {@code azp} = {@code oms-gateway} ({@code GatewayClientRule}). JSON in and out; {@code Cache-Control: no-store}
  * (RequestGuardFilter). Errors: 400 VALIDATION, 401 SESSION_ENDED or INVALID_CREDENTIALS, 409 HANDLE_TAKEN, 422
- * PASSWORD_POLICY, 429 RATE_LIMITED + Retry-After, 503 AUTH_UNAVAILABLE + Retry-After (AuthExceptionHandler).
+ * PASSWORD_POLICY or CURRENT_PASSWORD_INVALID, 429 RATE_LIMITED + Retry-After, 503 AUTH_UNAVAILABLE or
+ * PASSWORD_CHANGE_UNKNOWN + Retry-After (AuthExceptionHandler).
  */
 @Hidden
 @RestController
@@ -48,14 +53,17 @@ public class AuthController {
     private final SignOutUseCase signOut;
     private final SignUpUseCase signUp;
     private final SignOutEverywhereUseCase signOutEverywhere;
+    private final ChangePasswordUseCase changePassword;
 
     public AuthController(SignInUseCase signIn, RefreshSessionUseCase refresh, SignOutUseCase signOut,
-                          SignUpUseCase signUp, SignOutEverywhereUseCase signOutEverywhere) {
+                          SignUpUseCase signUp, SignOutEverywhereUseCase signOutEverywhere,
+                          ChangePasswordUseCase changePassword) {
         this.signIn = signIn;
         this.refresh = refresh;
         this.signOut = signOut;
         this.signUp = signUp;
         this.signOutEverywhere = signOutEverywhere;
+        this.changePassword = changePassword;
     }
 
     /**
@@ -100,5 +108,25 @@ public class AuthController {
     public ResponseEntity<Void> signOutEverywhere(@PathVariable("userId") String userId) {
         signOutEverywhere.signOutEverywhere(StaffUserId.parse(userId));
         return ResponseEntity.noContent().build();
+    }
+
+    /**
+     * Changes the signed-in user's password (BR-USR-09, BR-USR-11). {@code userId} comes from the gateway's session.
+     * A 200 carries {@code outcome}; every error is an {@code ErrorResponse} whose (status, code) says whether anything
+     * changed (decision D1): only 503 PASSWORD_CHANGE_UNKNOWN means "maybe".
+     */
+    @PostMapping(path = "/users/{userId}/password", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ChangePasswordResponse changePassword(@PathVariable("userId") String userId,
+                                                 @RequestBody ChangePasswordRequest request, HttpServletRequest http) {
+        UserId user = StaffUserId.parse(userId);
+        Password current;
+        try {
+            current = Password.of(request.currentPassword());
+        } catch (InvalidInputException e) {
+            throw new InvalidInputException("currentPassword");
+        }
+        ClientIp clientIp = ClientIp.parse(http.getHeader(CLIENT_IP_HEADER));
+        return ChangePasswordResponse.from(changePassword.changePassword(user, current, request.newPassword(),
+                clientIp));
     }
 }

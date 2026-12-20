@@ -1,5 +1,6 @@
 package com.dotran.oms.auth.infrastructure.keycloak;
 
+import com.dotran.oms.auth.application.service.ChangePasswordService;
 import com.dotran.oms.auth.application.AuthBudgets;
 import com.dotran.oms.auth.application.exception.GrantNotSentException;
 import com.dotran.oms.auth.application.port.out.AccountAdmin;
@@ -30,7 +31,8 @@ import java.time.Duration;
  *       {@code invalid_grant} is a success.</li>
  *   <li>{@code keycloak-admin}: only the scheduled admin-token fetches, never a per-request call.</li>
  *   <li>{@code keycloak-sign-up}: the admin create of sign-up (anyone with the sign-up form reaches it).</li>
- *   <li>{@code keycloak-account}: admin writes on a signed-in user's account (sign out everywhere).</li>
+ *   <li>{@code keycloak-account}: admin writes on a signed-in user's account (sign out everywhere, the password
+ *       reset).</li>
  * </ul>
  * The last two are recorded by hand ({@link KeycloakAccountAdmin}) and never read by sign-in's availability: account
  * actions must not make sign-in answer 503, and failing sign-ups must not block sign-out-everywhere (plan D3).
@@ -143,6 +145,14 @@ public class KeycloakConfig {
         }
         if (budgets.signOutEverywhere().compareTo(minimumLeft) < 0) {
             throw new IllegalStateException("app.auth.budget.sign-out-everywhere is below app.keycloak.minimum-left");
+        }
+        // the account read (two GETs) and the current-password grant, then the time change password keeps for the
+        // reset, one sign-out try and the new grant, each needing minimum-left and the 1 s reserve between them
+        if (ChangePasswordService.BEFORE_RESET.compareTo(minimumLeft.multipliedBy(3).plusSeconds(2)) < 0) {
+            throw new IllegalStateException("app.keycloak.minimum-left leaves change password's reset no time");
+        }
+        if (budgets.password().compareTo(minimumLeft.multipliedBy(3).plus(ChangePasswordService.BEFORE_RESET)) < 0) {
+            throw new IllegalStateException("app.auth.budget.password is too small for the read, the grant and 7 s");
         }
     }
 

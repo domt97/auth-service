@@ -39,7 +39,7 @@ class KeycloakSignInAvailabilityTest {
         KeycloakProperties props = new KeycloakProperties();
         com.dotran.oms.auth.application.AuthBudgets budgets = new com.dotran.oms.auth.application.AuthBudgets(
                 Duration.ofSeconds(4), Duration.ofSeconds(3), Duration.ofSeconds(5), Duration.ofSeconds(6),
-                Duration.ofSeconds(4));
+                Duration.ofSeconds(4), Duration.ofSeconds(12));
         com.dotran.oms.auth.application.port.out.SignInAvailability wired = new KeycloakConfig()
                 .keycloakSignInAvailability(props, breakers, holder, java.time.Clock.systemUTC(), budgets,
                         Duration.ofSeconds(1), Duration.ofMillis(100));

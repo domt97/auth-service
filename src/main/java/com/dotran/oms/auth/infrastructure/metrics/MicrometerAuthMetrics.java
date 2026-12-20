@@ -25,6 +25,8 @@ public class MicrometerAuthMetrics implements AuthMetrics {
     static final String REFUSAL_WORK = "auth.sign_in.refusal.work";
     static final String SIGN_UP = "auth.sign_up";
     static final String SIGN_OUT_EVERYWHERE = "auth.sign_out_everywhere";
+    static final String PASSWORD_CHANGE = "auth.password_change";
+    static final String PASSWORD_SIGN_OUT_FAILED = "auth.password.sign_out_failed";
 
     private final MeterRegistry registry;
 
@@ -79,6 +81,16 @@ public class MicrometerAuthMetrics implements AuthMetrics {
     @Override
     public void signOutEverywhere(SignOutEverywhereOutcome outcome) {
         tagged(SIGN_OUT_EVERYWHERE, outcome.name());
+    }
+
+    @Override
+    public void passwordChange(PasswordChangeOutcome outcome) {
+        tagged(PASSWORD_CHANGE, outcome.name());
+    }
+
+    @Override
+    public void passwordSignOutFailed() {
+        registry.counter(PASSWORD_SIGN_OUT_FAILED).increment();
     }
 
     private void tagged(String name, String outcome) {

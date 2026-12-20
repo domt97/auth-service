@@ -24,10 +24,12 @@ the management port **9088**.
 | `POST sign-outs` | `{refreshToken}` | 204 (also when the session is already over); 400 VALIDATION; 503 AUTH_UNAVAILABLE + Retry-After |
 | `POST users` (sign-up) | `{username, password}` + header `X-Oms-Client-Ip` | 201 `{userId}`; 400 VALIDATION; 409 HANDLE_TAKEN (also the platform admin's handle); 422 PASSWORD_POLICY; 503 AUTH_UNAVAILABLE + Retry-After (the user may then exist: a retry answers 409) |
 | `POST users/{userId}/sessions/sign-out` (sign out everywhere) | `{}` | 204 (also for an id the admin client cannot see: nothing is done); 400 VALIDATION (`userId` not a lower-case UUID); 503 AUTH_UNAVAILABLE + Retry-After |
+| `POST users/{userId}/password` (change password) | `{currentPassword, newPassword}` + header `X-Oms-Client-Ip` | 200 `{outcome: CHANGED, otherSessionsSignedOut, accessToken, accessExpiresIn, refreshToken, refreshExpiresIn}` or `{outcome: CHANGED_SIGNED_OUT, otherSessionsSignedOut}` (no token field). **Not changed:** 400 VALIDATION, 401 SESSION_ENDED (not staff, a platform admin), 422 CURRENT_PASSWORD_INVALID (also a temporarily locked account, D5), 422 PASSWORD_POLICY, 429 RATE_LIMITED + Retry-After, 503 AUTH_UNAVAILABLE + Retry-After. **Maybe changed:** 503 PASSWORD_CHANGE_UNKNOWN + Retry-After |
 
 Every endpoint also answers 401 (no or bad token, wrong audience), 403 FORBIDDEN (`azp` not `oms-gateway`), 415 (not
 JSON) and 413 (body over 4 KB, also chunked). Budgets: sign-in 5 s, refresh 4 s, sign-out 3 s, sign-up 6 s, sign out
-everywhere 4 s (`app.auth.budget.*`); the gateway's timeout must be longer. The gateway owns the `userId` in the path
+everywhere 4 s, change password 12 s (`app.auth.budget.*`; at least 3 × `minimum-left` + 7 s, and `minimum-left` at most 1.66 s, checked at startup); the
+gateway's timeout must be longer. The gateway owns the `userId` in the path
 (the signed-in user's own) and the per-address sign-up limit (BR-USR-10); this service has no sign-up counter.
 
 ### Sign-up and sign out everywhere (`SignUpService`, `SignOutEverywhereService`)
@@ -40,6 +42,35 @@ everywhere 4 s (`app.auth.budget.*`); the gateway's timeout must be longer. The 
   attempt counter, no floor: sign-up tells by rule that a handle is taken.
 - Sign out everywhere: one admin `POST users/{id}/logout`. 403/404 (a platform admin, an unknown id) → 204 and
   `auth.sign_out_everywhere{outcome=not_visible}` with a WARN.
+
+### Change password (`ChangePasswordService`; plan `auth-service-account-actions.md` §2)
+**Decision D1, the contract with the gateway:** the gateway keeps the user's session only on the six (status, code)
+pairs marked "not changed" above; anything else (503 PASSWORD_CHANGE_UNKNOWN, a 500, a timeout) means "maybe changed"
+and it drops the session. `AuthControllerSliceTest.changePasswordAllowList` pins the list: a new "not changed" answer
+goes there and into the gateway's list together. The order (12 s from the start of the request):
+1. Parse (controller): `StaffUserId.parse`, `Password.of(currentPassword)`, `ClientIp.parse`. 400, not counted.
+2. Read the account (`KeycloakAccountDirectory`, the held admin token, which also gives the handle): not visible or a
+   platform admin → 401 SESSION_ENDED; a failed read or no usable `username` → 503.
+3. `NewPassword.of(newPassword, handle)` (BR-USR-09, D4); equal to the current one → 422 too. Not counted; a policy
+   refusal is audited (a missing value is a plain 400).
+4. The sign-in counter, same key and limit as sign-in (one budget of guesses per handle and address); fails open.
+5. Verify the current password with a password grant: `invalid_grant` → 422 CURRENT_PASSWORD_INVALID, audited, counted
+   (D5: Keycloak also answers it for an account its brute-force check locked, up to 5 minutes); not sent → 503 and the
+   attempt given back; any other failure, an unusable 200 or a grant for another user → 503. Success clears the counter.
+6. Fewer than 7 s left → 503 AUTH_UNAVAILABLE.
+7. The reset, `PUT users/{id}/reset-password` (`keycloak-account`), ending 2 × (`minimum-left` + 1 s) before the end:
+   204 → changed; not sent, refused for sure (admin 401, a misconfigured answer), a policy or history 400 (→ 422), 403/404
+   (→ 401) → not changed; a 5xx/429, I/O, a timeout or anything unexpected → **unknown**.
+8. Sign out everywhere (also after an unknown reset), ending `minimum-left` + 1 s before the end; a second try only
+   when that leaves time. Both failing → `otherSessionsSignedOut: false`, ERROR and `auth.password.sign_out_failed`.
+   After a reset that applied (an unknown one still answers step 9's 503), a 403/404 (the user left staff or became a
+   platform admin after step 2) → no second try and **no new session**:
+   CHANGED_SIGNED_OUT, `otherSessionsSignedOut: false`, WARN and the same metric.
+9. Unknown → 503 PASSWORD_CHANGE_UNKNOWN. Otherwise a password grant with the new password → CHANGED with its tokens;
+   any failure → CHANGED_SIGNED_OUT.
+After step 7 a catch-all turns anything unexpected into PASSWORD_CHANGE_UNKNOWN: once the reset applied or may have,
+no answer says "not changed". Every session this flow opens and does not hand out (the verification grant when step 8
+did not end it, an unusable or late-failing new grant) is ended after the answer on the session-end executor.
 
 ### Sign-in (`SignInService`; the only order)
 1. Parse (controller): `Handle.parse` (ASCII `[A-Za-z0-9._-]` before lower-casing, so the Kelvin sign cannot pass;
@@ -100,19 +131,21 @@ valid service token (audience `oms-auth-internal`, checked by oms-core's decoder
 - Four breakers (resilience4j; window 20, minimum 10, 50 %, open 10 s, 3 half-open; slow calls not counted):
   `keycloak-token` (grant, refresh, logout; `invalid_grant` is a success, a misconfiguration a failure),
   `keycloak-admin` (**only** the scheduled admin-token fetch), `keycloak-sign-up` (the admin create) and
-  `keycloak-account` (sign out everywhere). Sign-in reads only the first two, so account actions never make sign-in
+  `keycloak-account` (sign out everywhere and the password reset). Sign-in reads only the first two, so account actions never make sign-in
   answer 503, and sign-ups (reachable by anyone) cannot block sign out everywhere.
 - `KeycloakAccountAdmin`: the admin writes, their breakers recorded by hand. Not sent (no admin token, no time left,
   breaker refused) → `GrantNotSentException`, nothing recorded. 201, 409 and a policy 400 (`error` starting
-  `invalidPassword`) are create's successes, 204 and 403/404 sign out everywhere's; an admin 401 → refused (503), an early token fetch, not
+  `invalidPassword`) are create's successes, 204 and 403/404 sign out everywhere's, 204, a policy or history 400 and
+  403/404 the reset's (`AccountActionsIT.history` pins Keycloak's history answer); an admin 401 → refused (503), an early token fetch, not
   recorded; 429/5xx, I/O, timeout, a 201 without a usable `Location`, any other answer (a 403 to create: the body is
   fixed, so only a broken `staff` permission causes it; the platform admin's handle answers 409) → failures.
 - `AdminTokenHolder`: client credentials of `oms-auth-admin`, **fetched only by the scheduler** (every 5 s, when none is
   held or less than 30 s is left). A failed fetch keeps the held token until its expiry. An admin 401 on a request asks
   for an early fetch (next tick, not recorded in the breaker) and never drops the held token: what happens on a
   request after a correct password must never change what the next request gets.
-- `KeycloakAccountDirectory` (sign-in step 5): `GET users/{id}` + `role-mappings/realm/composite` with the held token;
-  feeds no breaker.
+- `KeycloakAccountDirectory` (sign-in step 5, change-password step 2): `GET users/{id}` +
+  `role-mappings/realm/composite` with the held token; feeds no breaker. It also parses `username` into the handle
+  (null when it is missing or not a valid handle; change password then answers 503).
 - `KeycloakSignInAvailability` (sign-in step 2): reads the breakers' states and the held admin token; never calls
   Keycloak. Both breakers leave OPEN **by themselves** after 10 s (`automaticTransitionFromOpenToHalfOpenEnabled`):
   step 2 never asks a breaker for permission, so without it sign-in would stay at 503 until some refresh or sign-out
@@ -128,7 +161,8 @@ com.dotran.oms.auth
 ├── domain                     RefreshToken, AccessToken, TokenGrant, Handle, Password, NewPassword, ClientIp (all
 │                              redact toString), StaffUserId, InvalidInputException, PasswordPolicyException
 ├── application                SignInService, RefreshSessionService, SignOutService, SignUpService,
-│                              SignOutEverywhereService, CredentialFailureFloor, Deadline, AuthBudgets; exceptions;
+│                              SignOutEverywhereService, ChangePasswordService, CredentialFailureFloor, Deadline,
+│                              AuthBudgets; exceptions;
 │                              ports IdentityProvider, AccountDirectory, AccountAdmin, SignInAvailability, SignInLimiter,
 │                              AuditLog, AuthMetrics
 └── infrastructure
@@ -165,7 +199,8 @@ com.dotran.oms.auth
    header oms-gateway sets.
 4. The audit logger `oms.auth.audit` (BR-USR-12, `logback-spring.xml`) has its own appender; it is the only logger that
    may carry a client IP (`event=SIGN_IN_FAILED reason=… clientIp=…`, + userId for NOT_STAFF and ADMIN_ACCOUNT;
-   `event=SIGN_UP_REFUSED reason=… clientIp=…`; never the handle). The secret-logging tests check both: no handle or password anywhere, the address only on audit lines.
+   `event=SIGN_UP_REFUSED reason=… clientIp=…`; `event=PASSWORD_CHANGE_REFUSED reason=PASSWORD_POLICY|
+   CURRENT_PASSWORD_INVALID|RATE_LIMITED clientIp=… userId=…`; never the handle). The secret-logging tests check both: no handle or password anywhere, the address only on audit lines.
 5. **One answer for every refused sign-in**: never read `error_description`, never answer 503 after the password was
    sent, never let what follows a correct password (account read, admin 401, session end) change what a later request
    gets (no breaker sees those calls; an admin 401 only asks for an early token fetch).
@@ -202,7 +237,10 @@ com.dotran.oms.auth
 the floor); `auth.sign_in.refusal.work` p99 above floor / 1.5; `auth.sign_in{outcome=not_staff}` rising (a broken `staff`-group permission makes every
 staff sign-in look like a wrong password); `auth.sign_in{outcome=grant_unavailable}` or `check_unavailable` rising; `auth.sign_up{outcome=unavailable}` or
 `auth.sign_out_everywhere{outcome=unavailable}` rising (a 403 to a create, a broken `staff`-group permission, counts as
-`auth.keycloak.misconfigured` and answers 503).
+`auth.keycloak.misconfigured` and answers 503); `auth.password_change{outcome=unknown}` > 0 and
+`auth.password.sign_out_failed` > 0 (a changed password with other sessions maybe still open);
+`auth.password_change{outcome=not_staff}` rising (a reset permission missing from `oms-auth-admin` answers 403, which
+signs every user out on change).
 
 ## Pitfalls
 

@@ -1,5 +1,9 @@
 package com.dotran.oms.auth.infrastructure.keycloak;
 
+import com.dotran.oms.auth.application.port.out.AccountDirectory;
+import com.dotran.oms.auth.application.port.in.PasswordChange;
+import com.dotran.oms.auth.infrastructure.rest.dto.ChangePasswordResponse;
+import com.dotran.oms.auth.infrastructure.rest.dto.ChangePasswordRequest;
 import com.dotran.oms.auth.infrastructure.rest.dto.SignUpRequest;
 import com.dotran.oms.auth.domain.model.NewPassword;
 import com.dotran.oms.auth.domain.model.AccessToken;
@@ -67,6 +71,10 @@ class RedactionTest {
                 NewPassword.of(SECRET + "-long-enough", Handle.parse(HANDLE)),
                 new KeycloakResponse(201, SECRET.getBytes(StandardCharsets.UTF_8), "http://kc/users/x"),
                 SignInResponse.from(grant),
+                new ChangePasswordRequest(SECRET, SECRET),
+                ChangePasswordResponse.from(new PasswordChange(PasswordChange.Outcome.CHANGED, true, grant)),
+                new PasswordChange(PasswordChange.Outcome.CHANGED, true, grant),
+                new AccountDirectory.StaffAccount(UserId.of("u"), false, Handle.parse(HANDLE)),
                 limiter);
         for (Object holder : holders) {
             assertThat(String.valueOf(holder)).as(holder.getClass().getSimpleName()).doesNotContain(SECRET)
