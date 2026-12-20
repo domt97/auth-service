@@ -24,7 +24,7 @@ the management port **9088**.
 | `POST sign-outs` | `{refreshToken}` | 204 (also when the session is already over); 400 VALIDATION; 503 AUTH_UNAVAILABLE + Retry-After |
 | `POST users` (sign-up) | `{username, password}` + header `X-Oms-Client-Ip` | 201 `{userId}`; 400 VALIDATION; 409 HANDLE_TAKEN (also the platform admin's handle); 422 PASSWORD_POLICY; 503 AUTH_UNAVAILABLE + Retry-After (the user may then exist: a retry answers 409) |
 | `POST users/{userId}/sessions/sign-out` (sign out everywhere) | `{}` | 204 (also for an id the admin client cannot see: nothing is done); 400 VALIDATION (`userId` not a lower-case UUID); 503 AUTH_UNAVAILABLE + Retry-After |
-| `POST users/{userId}/password` (change password) | `{currentPassword, newPassword}` + header `X-Oms-Client-Ip` | 200 `{outcome: CHANGED, otherSessionsSignedOut, accessToken, accessExpiresIn, refreshToken, refreshExpiresIn}` or `{outcome: CHANGED_SIGNED_OUT, otherSessionsSignedOut}` (no token field). **Not changed:** 400 VALIDATION, 401 SESSION_ENDED (not staff, a platform admin), 422 CURRENT_PASSWORD_INVALID (also a temporarily locked account, D5), 422 PASSWORD_POLICY, 429 RATE_LIMITED + Retry-After, 503 AUTH_UNAVAILABLE + Retry-After. **Maybe changed:** 503 PASSWORD_CHANGE_UNKNOWN + Retry-After |
+| `POST users/{userId}/password` (change password) | `{currentPassword, newPassword}` + header `X-Oms-Client-Ip` | 200 `{outcome: CHANGED, otherSessionsSignedOut, accessToken, accessExpiresIn, refreshToken, refreshExpiresIn}` or `{outcome: CHANGED_SIGNED_OUT, otherSessionsSignedOut}` (no token field). **Not changed:** 400 VALIDATION, 401 SESSION_ENDED (not staff, a platform admin), 422 CURRENT_PASSWORD_INVALID (also a temporarily locked or a disabled account), 422 PASSWORD_POLICY, 429 RATE_LIMITED + Retry-After, 503 AUTH_UNAVAILABLE + Retry-After. **Maybe changed:** 503 PASSWORD_CHANGE_UNKNOWN + Retry-After |
 
 Every endpoint also answers 401 (no or bad token, wrong audience), 403 FORBIDDEN (`azp` not `oms-gateway`), 415 (not
 JSON) and 413 (body over 4 KB, also chunked). Budgets: sign-in 5 s, refresh 4 s, sign-out 3 s, sign-up 6 s, sign out
@@ -43,19 +43,20 @@ gateway's timeout must be longer. The gateway owns the `userId` in the path
 - Sign out everywhere: one admin `POST users/{id}/logout`. 403/404 (a platform admin, an unknown id) → 204 and
   `auth.sign_out_everywhere{outcome=not_visible}` with a WARN.
 
-### Change password (`ChangePasswordService`; plan `auth-service-account-actions.md` §2)
-**Decision D1, the contract with the gateway:** the gateway keeps the user's session only on the six (status, code)
-pairs marked "not changed" above; anything else (503 PASSWORD_CHANGE_UNKNOWN, a 500, a timeout) means "maybe changed"
-and it drops the session. `AuthControllerSliceTest.changePasswordAllowList` pins the list: a new "not changed" answer
+### Change password (`ChangePasswordService`)
+**The contract with the gateway** (workspace `integration.md` → *REST — auth-service*): the six (status, code) pairs
+marked "not changed" above say the password did not change (the gateway keeps the session on five of them; 401
+SESSION_ENDED deletes it); anything else (503 PASSWORD_CHANGE_UNKNOWN, a 500, a timeout) means "maybe changed" and it
+deletes the session. `AuthControllerSliceTest.changePasswordAllowList` pins the list: a new "not changed" answer
 goes there and into the gateway's list together. The order (12 s from the start of the request):
 1. Parse (controller): `StaffUserId.parse`, `Password.of(currentPassword)`, `ClientIp.parse`. 400, not counted.
 2. Read the account (`KeycloakAccountDirectory`, the held admin token, which also gives the handle): not visible or a
    platform admin → 401 SESSION_ENDED; a failed read or no usable `username` → 503.
-3. `NewPassword.of(newPassword, handle)` (BR-USR-09, D4); equal to the current one → 422 too. Not counted; a policy
+3. `NewPassword.of(newPassword, handle)` (BR-USR-09: not the handle, ignoring ASCII case); equal to the current one → 422 too. Not counted; a policy
    refusal is audited (a missing value is a plain 400).
 4. The sign-in counter, same key and limit as sign-in (one budget of guesses per handle and address); fails open.
 5. Verify the current password with a password grant: `invalid_grant` → 422 CURRENT_PASSWORD_INVALID, audited, counted
-   (D5: Keycloak also answers it for an account its brute-force check locked, up to 5 minutes); not sent → 503 and the
+   (Keycloak also answers it for an account its brute-force check locked, up to 5 minutes, or a disabled one); not sent → 503 and the
    attempt given back; any other failure, an unusable 200 or a grant for another user → 503. Success clears the counter.
 6. Fewer than 7 s left → 503 AUTH_UNAVAILABLE.
 7. The reset, `PUT users/{id}/reset-password` (`keycloak-account`), ending 2 × (`minimum-left` + 1 s) before the end:
@@ -214,7 +215,8 @@ com.dotran.oms.auth
 
 - `./gradlew test`: unit, slice, config and log-capture tests (no Docker; Redis is pointed at a closed port, so the
   counter fails open). `./gradlew integrationTest`: the real servers (ports), a Redis 7 container (`SignInIT`, `AccountActionsIT`,
-  `SignInTimingIT`; users the realm lacks are created through the master admin), and a Keycloak 26.8.2 container importing `src/integrationTest/resources/keycloak/realm-oms.json`, a
+  `SignInTimingIT`; users the realm lacks are created through the master admin; CHANGED_SIGNED_OUT has no IT,
+  as making the new-password grant fail needs fault injection: unit tests only), and a Keycloak 26.8.2 container importing `src/integrationTest/resources/keycloak/realm-oms.json`, a
   byte-equal copy of the development realm (`RealmCopyDriftIT` checks it locally; copy the file again after a realm
   change). The container's port is published on 127.0.0.1 only: published on every interface, Docker Desktop shows
   Keycloak a non-private address and the realm (`sslRequired: external`) answers 403.

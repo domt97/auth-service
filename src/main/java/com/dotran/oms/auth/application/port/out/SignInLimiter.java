@@ -6,7 +6,7 @@ import com.dotran.oms.auth.domain.model.Handle;
 import java.time.Duration;
 
 /**
- * The per-(handle, address) sign-in counter (BR-USR-10, plan §3): counted before the password is sent, reset by a
+ * The per-(handle, address) sign-in counter (BR-USR-10): counted before the password is sent, reset by a
  * successful sign-in. The key never holds the handle or the address in clear.
  */
 public interface SignInLimiter {

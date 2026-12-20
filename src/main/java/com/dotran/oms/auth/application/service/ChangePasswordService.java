@@ -43,26 +43,26 @@ import java.time.Instant;
 import java.util.concurrent.Executor;
 
 /**
- * Change password (BR-USR-09, BR-USR-11; plan {@code auth-service-account-actions.md} §2), in this order:
+ * Change password (BR-USR-09, BR-USR-11; CLAUDE.md <i>Change password</i>), in this order:
  * <ol>
  *   <li>parse (the controller: the user id, the current password, the address);</li>
  *   <li>read the account: not visible or a platform admin → 401 SESSION_ENDED (the gateway drops the session); a
  *       failed read → 503 AUTH_UNAVAILABLE;</li>
  *   <li>the new password (BR-USR-09, the handle read in step 2; equal to the current one is refused too) → 422;</li>
  *   <li>the sign-in counter, same key and limit → 429; a store failure fails open;</li>
- *   <li>verify the current password with a grant: {@code invalid_grant} → 422 CURRENT_PASSWORD_INVALID (also a
- *       temporarily locked account, decision D5); not sent → 503 and the attempt given back; any other failure → 503;
+ *   <li>verify the current password with a grant: {@code invalid_grant} → 422 CURRENT_PASSWORD_INVALID (also an
+ *       account temporarily locked, or a disabled one); not sent → 503 and the attempt given back; any other failure → 503;
  *       success → the counter cleared, the grant's session kept to be ended;</li>
  *   <li>fewer than {@link #BEFORE_RESET} left → 503;</li>
- *   <li>the reset: changed, refused for sure (each "not changed" answer, as the plan's table says), or unknown;</li>
+ *   <li>the reset: changed, refused for sure (each "not changed" answer of CLAUDE.md step 7), or unknown;</li>
  *   <li>sign out every session (also after an unknown reset), a second try only when time is left;</li>
  *   <li>unknown → 503 PASSWORD_CHANGE_UNKNOWN; otherwise a grant with the new password → CHANGED, else
  *       CHANGED_SIGNED_OUT.</li>
  * </ol>
  * <b>Once the reset answered 204 or its result is unknown, the only answers are CHANGED, CHANGED_SIGNED_OUT and
- * PASSWORD_CHANGE_UNKNOWN</b>: a catch-all around steps 8 and 9 turns anything unexpected into the last (decision D1:
- * the gateway keeps its session only on an answer that says "not changed"). The verification session is ended by step
- * 8, or after the answer on {@code sessionEndExecutor} on every other exit after step 5. An {@link Error} still answers
+ * PASSWORD_CHANGE_UNKNOWN</b>: a catch-all around steps 8 and 9 turns anything unexpected into the last (the
+ * gateway's contract: an answer that says "not changed" lets it treat the password as unchanged, so none may follow a
+ * reset). The verification session is ended by step 8, or after the answer on {@code sessionEndExecutor} on every other exit after step 5. An {@link Error} still answers
  * 500, which the gateway also reads as "maybe changed".
  */
 @Slf4j

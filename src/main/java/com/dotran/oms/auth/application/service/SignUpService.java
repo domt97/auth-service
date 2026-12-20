@@ -23,10 +23,10 @@ import lombok.extern.slf4j.Slf4j;
 import java.time.Clock;
 
 /**
- * Sign-up (BR-USR-08, plan auth-service-account-actions §2), within the sign-up budget (6 s):
+ * Sign-up (BR-USR-08; CLAUDE.md *Sign-up*), within the sign-up budget (6 s):
  * <ol>
  *   <li>parse the handle and the new password (BR-USR-09: 12..128, not the handle in any ASCII case) → 400 or 422;</li>
- *   <li>no counter here: BR-USR-10's 10 sign-ups per hour per address is the gateway's (D2);</li>
+ *   <li>no counter here: BR-USR-10's 10 sign-ups per hour per address is the gateway's (ADR 0009);</li>
  *   <li>create the user in {@code /staff} → its id; taken (409) → 409; policy → 422; not sent,
  *       refused or unknown → 503 (after an unknown create the user may exist: a retry answers HANDLE_TAKEN).</li>
  * </ol>

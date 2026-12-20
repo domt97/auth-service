@@ -90,7 +90,7 @@ class KeycloakIdentityProvider implements IdentityProvider {
         metrics.call(OP_LOGOUT, answer.invalidGrant() ? "invalid_grant" : "ok");
     }
 
-    /** The logout of a refused sign-in: no breaker sees it (plan §3 step 5; carried from the PR 1a review). */
+    /** The logout of a refused sign-in: no breaker sees it (sign-in step 5, CLAUDE.md). */
     @Override
     public void endSession(RefreshToken refreshToken, Deadline deadline) {
         HttpForm form = clientForm().with("refresh_token", refreshToken.value());

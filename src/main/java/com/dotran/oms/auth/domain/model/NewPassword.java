@@ -4,9 +4,9 @@ import com.dotran.oms.auth.domain.exception.InvalidInputException;
 import com.dotran.oms.auth.domain.exception.PasswordPolicyException;
 
 /**
- * A password to set (sign-up, later change password), checked against BR-USR-09 as far as this service can: 12 to
+ * A password to set (sign-up, change password), checked against BR-USR-09 as far as this service can: 12 to
  * {@value Password#MAX_LENGTH} characters ({@link String#length()}) and not the handle, <b>ignoring ASCII letter case</b>
- * (D4, decided 2026-12-19: handles are lower case, so {@code Owner.Name} is refused for {@code owner.name}; only A-Z
+ * (BR-USR-09: handles are lower case, so {@code Owner.Name} is refused for {@code owner.name}; only A-Z
  * are folded, never {@code İ} or the Kelvin sign). Keycloak's policy and its history of 3 stay the backstop. Never
  * trimmed, never logged: {@link #toString()} shows nothing, no {@code equals}.
  */

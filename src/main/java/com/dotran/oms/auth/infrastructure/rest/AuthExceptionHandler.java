@@ -43,7 +43,7 @@ import java.time.Instant;
  *   <li>422 PASSWORD_POLICY: a new password the password rule refuses (BR-USR-09);</li>
  *   <li>422 CURRENT_PASSWORD_INVALID: change password with a wrong current password;</li>
  *   <li>429 RATE_LIMITED + Retry-After: too many sign-ins or password changes for one (handle, address);</li>
- *   <li>503 PASSWORD_CHANGE_UNKNOWN + Retry-After: a password reset that may have applied (decision D1);</li>
+ *   <li>503 PASSWORD_CHANGE_UNKNOWN + Retry-After: a password reset that may have applied (the gateway then deletes the session);</li>
  *   <li>503 AUTH_UNAVAILABLE + Retry-After: Keycloak unavailable, misconfigured, refused the admin token, or the
  *       breaker open.</li>
  * </ul>
@@ -112,7 +112,7 @@ public class AuthExceptionHandler extends GlobalExceptionHandler {
                 request.getRequestURI(), null);
     }
 
-    /** The reset may have applied: the gateway deletes the session (decision D1). */
+    /** The reset may have applied: the gateway deletes the session. */
     @ExceptionHandler(PasswordChangeUnknownException.class)
     public ResponseEntity<ErrorResponse> passwordChangeUnknown(PasswordChangeUnknownException ex,
                                                                HttpServletRequest request) {

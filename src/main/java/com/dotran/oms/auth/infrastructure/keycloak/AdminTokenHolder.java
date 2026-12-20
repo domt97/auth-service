@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicReference;
  *   <li>A failed fetch is not cached and changes nothing: the held token stays valid until its own expiry, and the
  *       next tick retries.</li>
  *   <li>The {@code keycloak-admin} breaker sees only these scheduled fetches, so its state never depends on a sign-in's
- *       password (round-4 review of the plan).</li>
+ *       password (CLAUDE.md, invariant 5).</li>
  *   <li>{@link #requestEarlyFetch()} (an admin 401 during a sign-in) never drops the held token; the next tick fetches
  *       a new one (at most one per tick), and that early fetch's result is <b>not</b> recorded in the breaker.</li>
  * </ul>

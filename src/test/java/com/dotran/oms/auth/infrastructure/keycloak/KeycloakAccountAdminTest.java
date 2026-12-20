@@ -322,7 +322,7 @@ class KeycloakAccountAdminTest {
     }
 
     @Test
-    @DisplayName("reset (the plan's table): 5xx/429 → unknown (IdentityProviderUnavailable); 409, another 400 → refused (misconfigured); admin 401 → refused, early fetch, not recorded; not sent → GrantNotSent")
+    @DisplayName("reset (CLAUDE.md *Change password* step 7): 5xx/429 → unknown (IdentityProviderUnavailable); 409, another 400 → refused (misconfigured); admin 401 → refused, early fetch, not recorded; not sent → GrantNotSent")
     void resetOtherAnswers() {
         holder.tick();
         resetAnswers(502, "{}");

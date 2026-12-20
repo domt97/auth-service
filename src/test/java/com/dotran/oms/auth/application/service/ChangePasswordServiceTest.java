@@ -61,7 +61,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-@DisplayName("ChangePasswordService (plan §2: the order, the reset table, only CHANGED/CHANGED_SIGNED_OUT/UNKNOWN after the reset)")
+@DisplayName("ChangePasswordService (CLAUDE.md *Change password*: the order, the reset table, only CHANGED/CHANGED_SIGNED_OUT/UNKNOWN after the reset)")
 class ChangePasswordServiceTest {
 
     private static final UserId USER = UserId.of("0b5f3c3e-9d4a-4c1b-8f0e-2a7d6e1c9b10");
@@ -182,7 +182,7 @@ class ChangePasswordServiceTest {
     }
 
     @Test
-    @DisplayName("step 5: invalid_grant (wrong or locked, D5) → 422 CURRENT_PASSWORD_INVALID, audited, the attempt kept; nothing reset")
+    @DisplayName("step 5: invalid_grant (wrong or locked) → 422 CURRENT_PASSWORD_INVALID, audited, the attempt kept; nothing reset")
     void currentInvalid() {
         when(idp.passwordGrant(eq(HANDLE), argThat(password(CURRENT)), any())).thenThrow(new CredentialsRefusedException());
         assertThatThrownBy(this::change).isInstanceOf(CurrentPasswordInvalidException.class);

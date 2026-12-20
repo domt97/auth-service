@@ -35,7 +35,7 @@ import java.time.Duration;
  *       reset).</li>
  * </ul>
  * The last two are recorded by hand ({@link KeycloakAccountAdmin}) and never read by sign-in's availability: account
- * actions must not make sign-in answer 503, and failing sign-ups must not block sign-out-everywhere (plan D3).
+ * actions must not make sign-in answer 503, and failing sign-ups must not block sign-out-everywhere (ADR 0009).
  * Breaker states are metrics ({@code resilience4j.circuitbreaker.state{name}}).
  */
 @Configuration(proxyBeanMethods = false)

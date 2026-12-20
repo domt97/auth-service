@@ -113,7 +113,8 @@ public class AuthController {
     /**
      * Changes the signed-in user's password (BR-USR-09, BR-USR-11). {@code userId} comes from the gateway's session.
      * A 200 carries {@code outcome}; every error is an {@code ErrorResponse} whose (status, code) says whether anything
-     * changed (decision D1): only 503 PASSWORD_CHANGE_UNKNOWN means "maybe".
+     * changed (the gateway's contract): the six pairs pinned in {@code AuthControllerSliceTest.changePasswordAllowList}
+     * mean not changed; any other answer (503 PASSWORD_CHANGE_UNKNOWN first) means "maybe".
      */
     @PostMapping(path = "/users/{userId}/password", produces = MediaType.APPLICATION_JSON_VALUE)
     public ChangePasswordResponse changePassword(@PathVariable("userId") String userId,
