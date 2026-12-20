@@ -37,7 +37,7 @@ import java.util.Optional;
 import java.util.concurrent.Executor;
 
 /**
- * Staff sign-in (ADR 0009, plan step 7c §3), in this order and no other:
+ * Staff sign-in (ADR 0009; CLAUDE.md <i>Sign-in</i>), in this order and no other:
  * <ol>
  *   <li>parse (the controller; 400, not counted, not floored);</li>
  *   <li>availability, before anything that depends on the handle or the password → 503 + Retry-After (not counted);</li>

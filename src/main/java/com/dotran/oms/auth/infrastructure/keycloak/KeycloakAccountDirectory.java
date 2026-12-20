@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
 /**
  * The account read of sign-in (step 5) and change password (step 2, which also takes the handle from it): {@code GET users/{id}} then {@code GET users/{id}/role-mappings/realm/composite}
  * with the admin token the scheduler holds. Feeds <b>no</b> circuit breaker and never drops the held token: these calls
- * run only after a correct password, so their outcomes must not change what any later request gets (plan, step 5).
+ * run only after a correct password, so their outcomes must not change what any later request gets (CLAUDE.md, invariant 5).
  */
 @Slf4j
 class KeycloakAccountDirectory implements AccountDirectory {

@@ -28,7 +28,7 @@ import static com.dotran.oms.auth.signin.SignInContainers.PASSWORD;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Measures the refused paths (plan §3, timing floor): unknown handle and wrong password (outcome {@code invalid}),
+ * Measures the refused paths (the timing floor, CLAUDE.md *Sign-in*): unknown handle and wrong password (outcome {@code invalid}),
  * platform admin ({@code not_staff}: Keycloak hides it from oms-auth-admin) and outside staff, 20 each after a warm-up.
  * The unpadded time comes from the service's own timer {@code auth.sign_in.refusal.work} (p99), the same one production
  * reports, so the test runs with a short floor. The shipped floor (application.yaml) must be at least 1.5 x the p99 of

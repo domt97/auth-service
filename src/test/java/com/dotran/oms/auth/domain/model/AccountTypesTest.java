@@ -16,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class AccountTypesTest {
 
     @Nested
-    @DisplayName("NewPassword (BR-USR-09, D4)")
+    @DisplayName("NewPassword (BR-USR-09: not the handle, ignoring ASCII case)")
     class NewPasswordTest {
 
         private final Handle handle = Handle.parse("owner.name12");

@@ -440,12 +440,12 @@ class AuthControllerSliceTest {
     }
 
     /**
-     * Contract (decision D1): the gateway keeps the session only on these (status, code) pairs, which all mean "the
+     * The change-password contract with oms-gateway (workspace integration.md → REST — auth-service): these (status, code) pairs all mean "the
      * password did not change"; anything else, 503 PASSWORD_CHANGE_UNKNOWN first, means "maybe changed". A new
      * "not changed" answer must be added here and in the gateway's list together.
      */
     @Test
-    @DisplayName("change password, D1 contract: every 'not changed' answer is one of the gateway's allow-list; PASSWORD_CHANGE_UNKNOWN is not on it")
+    @DisplayName("change password, gateway contract: every 'not changed' answer is one of the gateway's allow-list; PASSWORD_CHANGE_UNKNOWN is not on it")
     void changePasswordAllowList() throws Exception {
         java.util.Set<String> allowList = java.util.Set.of("400 VALIDATION", "401 SESSION_ENDED",
                 "422 CURRENT_PASSWORD_INVALID", "422 PASSWORD_POLICY", "429 RATE_LIMITED", "503 AUTH_UNAVAILABLE");

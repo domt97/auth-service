@@ -29,7 +29,7 @@ class KeycloakSignInAvailabilityTest {
             Duration.ofSeconds(10), clock);
 
     @Test
-    @DisplayName("isolation (plan D3): the shipped wiring reads only keycloak-token and keycloak-admin; keycloak-sign-up and keycloak-account open → sign-in still available")
+    @DisplayName("isolation (ADR 0009, account actions never make sign-in answer 503): the shipped wiring reads only keycloak-token and keycloak-admin; keycloak-sign-up and keycloak-account open → sign-in still available")
     void accountBreakersNeverReach() {
         io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry breakers =
                 new KeycloakConfig().keycloakBreakers(new io.micrometer.core.instrument.simple.SimpleMeterRegistry());

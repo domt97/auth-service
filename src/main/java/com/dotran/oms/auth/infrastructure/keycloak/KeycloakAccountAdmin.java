@@ -28,7 +28,7 @@ import java.util.Set;
 /**
  * Keycloak admin writes as {@code oms-auth-admin}, with the admin token the scheduler holds (never fetched here; a 401
  * asks for an early fetch, as the account read does). Two breakers of their own, never read by sign-in's availability
- * (plan D3): {@code keycloak-sign-up} for create (anyone with the sign-up form can trip it, so it must not block the
+ * (ADR 0009): {@code keycloak-sign-up} for create (anyone with the sign-up form can trip it, so it must not block the
  * session actions) and {@code keycloak-account} for the session actions. The outcome is recorded by hand:
  * <ul>
  *   <li>success: an answer the operation expects, about the user and not about Keycloak's health: for create 201,
