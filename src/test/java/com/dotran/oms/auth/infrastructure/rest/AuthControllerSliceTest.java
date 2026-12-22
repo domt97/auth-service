@@ -295,6 +295,12 @@ class AuthControllerSliceTest {
         mvc.perform(signInRequest(credentials("owner", PASSWORD), "203.0.113.7").with(client("oms-gateway")))
                 .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("AUTH_UNAVAILABLE"))
                 .andExpect(header().string("Retry-After", "5"));
+        // the bulkhead full (ADR 0009): the same 503 code, Retry-After 1
+        doThrow(new IdentityProviderUnavailableException("SIGN_IN_BUSY", Duration.ofSeconds(1))).when(signIn)
+                .signIn(any(), any(), any());
+        mvc.perform(signInRequest(credentials("owner", PASSWORD), "203.0.113.7").with(client("oms-gateway")))
+                .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("AUTH_UNAVAILABLE"))
+                .andExpect(header().string("Retry-After", "1"));
     }
 
     @Test

@@ -6,6 +6,7 @@ import com.dotran.oms.auth.application.service.ChangePasswordService;
 import com.dotran.oms.auth.application.port.in.ChangePasswordUseCase;
 import com.dotran.oms.auth.application.AuthBudgets;
 import com.dotran.oms.auth.application.CredentialFailureFloor;
+import com.dotran.oms.auth.application.SignInBulkhead;
 import com.dotran.oms.auth.application.port.in.SignInUseCase;
 import com.dotran.oms.auth.application.port.out.AccountDirectory;
 import com.dotran.oms.auth.application.port.out.AuditLog;
@@ -95,13 +96,33 @@ public class ApplicationConfig {
                 limits.getMaxAttempts(), keycloak.getMinimumLeft(), sessionEndExecutor, clock);
     }
 
+    /**
+     * At most {@code max-concurrent} sign-ins at a time (ADR 0009). Must stay below Tomcat's worker threads, or a flood
+     * of sign-ins could still take every thread refresh and sign-out need: checked here, at startup.
+     */
+    @Bean
+    SignInBulkhead signInBulkhead(@Value("${app.auth.sign-in.max-concurrent:100}") int maxConcurrent,
+                                  @Value("${server.tomcat.threads.max:200}") int workerThreads) {
+        requireBelowWorkerThreads(maxConcurrent, workerThreads);
+        return new SignInBulkhead(maxConcurrent);
+    }
+
+    static void requireBelowWorkerThreads(int maxConcurrent, int workerThreads) {
+        if (maxConcurrent >= workerThreads) {
+            throw new IllegalStateException("app.auth.sign-in.max-concurrent (" + maxConcurrent
+                    + ") must be below server.tomcat.threads.max (" + workerThreads
+                    + "): refresh and sign-out need threads a sign-in flood cannot take");
+        }
+    }
+
     @Bean
     SignInUseCase signInService(SignInAvailability availability, SignInLimiter limiter, IdentityProvider idp,
                                 AccountDirectory accounts, AuditLog audit, AuthMetrics metrics,
-                                CredentialFailureFloor floor, AuthBudgets budgets, LimiterProperties limits,
+                                CredentialFailureFloor floor, SignInBulkhead bulkhead, AuthBudgets budgets,
+                                LimiterProperties limits,
                                 @Value("${app.auth.sign-in.check-margin:PT0.1S}") Duration checkMargin,
                                 ThreadPoolTaskExecutor sessionEndExecutor, Clock clock) {
-        return new SignInService(availability, limiter, idp, accounts, audit, metrics, floor, budgets,
+        return new SignInService(availability, limiter, idp, accounts, audit, metrics, floor, bulkhead, budgets,
                 checkMargin, limits.getMaxAttempts(), sessionEndExecutor, clock);
     }
 }

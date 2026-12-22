@@ -19,7 +19,7 @@ the management port **9088**.
 
 | Endpoint | Body | Answers |
 |----------|------|---------|
-| `POST sign-ins` | `{username, password}` + header `X-Oms-Client-Ip` | 200 `{userId, displayName, accessToken, accessExpiresIn, refreshToken, refreshExpiresIn}` (displayName = the handle); 400 VALIDATION (nothing echoed; also a missing or invalid address header); 401 INVALID_CREDENTIALS (one body for every refusal, after the floor); 429 RATE_LIMITED + Retry-After; 503 AUTH_UNAVAILABLE + Retry-After |
+| `POST sign-ins` | `{username, password}` + header `X-Oms-Client-Ip` | 200 `{userId, displayName, accessToken, accessExpiresIn, refreshToken, refreshExpiresIn}` (displayName = the handle); 400 VALIDATION (nothing echoed; also a missing or invalid address header); 401 INVALID_CREDENTIALS (one body for every refusal, after the floor); 429 RATE_LIMITED + Retry-After; 503 AUTH_UNAVAILABLE + Retry-After (also `Retry-After: 1` at once when 100 sign-ins are running on the instance) |
 | `POST refreshes` | `{refreshToken}` | 200 `{userId, accessToken, accessExpiresIn, refreshToken, refreshExpiresIn}`; 400 VALIDATION; 401 SESSION_ENDED (`invalid_grant`); 503 AUTH_UNAVAILABLE + Retry-After |
 | `POST sign-outs` | `{refreshToken}` | 204 (also when the session is already over); 400 VALIDATION; 503 AUTH_UNAVAILABLE + Retry-After |
 | `POST users` (sign-up) | `{username, password}` + header `X-Oms-Client-Ip` | 201 `{userId}`; 400 VALIDATION; 409 HANDLE_TAKEN (also the platform admin's handle); 422 PASSWORD_POLICY; 503 AUTH_UNAVAILABLE + Retry-After (the user may then exist: a retry answers 409) |
@@ -87,7 +87,12 @@ did not end it, an unusable or late-failing new grant) is ended after the answer
    with ':' and hex, never resolved; IPv4-mapped → IPv4). The address comes **only** from `X-Oms-Client-Ip` (the
    gateway sets it and drops the client's copy; trusted because only the gateway's token passes), never `remoteAddr`.
    400, not counted, not floored.
-2. Availability, before anything that depends on the handle or password (`KeycloakSignInAvailability`): either breaker
+2. The bulkhead, then availability, both before anything that depends on the handle or password. The bulkhead
+   (`SignInBulkhead`, `app.auth.sign-in.max-concurrent`, 100 per instance; ADR 0009): a permit taken without waiting,
+   given back in a `finally` once the answer is decided, floor included (the response is written right after); none free → 503 + `Retry-After: 1` at once, not counted, not
+   floored, `auth.sign_in{outcome=busy}`. It keeps a flood of guesses within the gateway's per-address limits (each
+   refusal holds a worker thread for the floor) from taking the threads refresh and sign-out need, so it must stay
+   below `server.tomcat.threads.max` (200; checked at startup). Availability (`KeycloakSignInAvailability`): either breaker
    open → Retry-After = the rest of its open time; no admin token held → 5 s. 503, not counted. Checked once at
    startup (`KeycloakConfig.requireSignInBudget`): the budget holds grant + read, and floor − check-margin holds a read.
 3. The counter (`RedisSignInLimiter`): key `oms:auth:signin:` + base64url(HMAC-SHA256(`app.limiter.key-secret`,
@@ -116,9 +121,11 @@ Every refusal: one WARN with the reason (no handle, no address), one audit line,
 the 401. The **timing floor** (`CredentialFailureFloor`, `app.auth.sign-in.floor`, 1 s) pads each 401 to the same time
 from the start of the request; keep it ≥ 1.5 × the p99 of the longest refused outcome, read from
 `auth.sign_in.refusal.work{outcome}` (the unpadded time; `SignInTimingIT` prints it: p99 ≈ 100 ms on a laptop). The
-startup fails when floor − check-margin leaves the read less than `app.keycloak.minimum-left`. **Capacity:** each refused
-sign-in holds a Tomcat worker thread for the floor, so about 200 refusals per second fill one instance's pool and
-starve refresh and sign-out; the per-address limit belongs in oms-gateway (open question, workspace docs PR).
+startup fails when floor − check-margin leaves the read less than `app.keycloak.minimum-left`. **Capacity:** each running
+sign-in (a refusal for the floor, a success for its grant and read, at most the 5 s budget) holds one bulkhead permit
+and one Tomcat worker thread. At most `max-concurrent` (100) run per instance, so roughly 100 refusals per second per
+instance before the 503 busy answer, and at least `server.tomcat.threads.max` − `max-concurrent` (100) threads stay
+for refresh and sign-out. The per-address limits are oms-gateway's (ADR 0009).
 **Residuals** (ADR 0009, open question 75): an unknown handle
 answers fast at Keycloak and an existing one hashes, so a floor overrun under load (`auth.sign_in.floor_overrun`) can be
 an enumeration signal; and a grant 5xx or an unusable 200 that only a correct password causes (Keycloak failing to
@@ -175,7 +182,7 @@ com.dotran.oms.auth
 ├── domain                     RefreshToken, AccessToken, TokenGrant, Handle, Password, NewPassword, ClientIp (all
 │                              redact toString), StaffUserId, InvalidInputException, PasswordPolicyException
 ├── application                SignInService, RefreshSessionService, SignOutService, SignUpService,
-│                              SignOutEverywhereService, ChangePasswordService, CredentialFailureFloor, Deadline,
+│                              SignOutEverywhereService, ChangePasswordService, CredentialFailureFloor, SignInBulkhead, Deadline,
 │                              AuthBudgets; exceptions;
 │                              ports IdentityProvider, AccountDirectory, AccountAdmin, SignInAvailability, SignInLimiter,
 │                              AuditLog, AuthMetrics
@@ -250,7 +257,8 @@ com.dotran.oms.auth
 `auth.admin_token.valid` = 0; `auth.refresh{outcome=unavailable}` or `auth.sign_out{outcome=unavailable}` rising;
 `security.jwks.fetch.failures` > 0; `auth.limiter.unavailable` > 0; `auth.sign_in.floor_overrun` > 0;
 `auth.session.end.failed` > 0; `tomcat.threads.busy` near `tomcat.threads.config.max` (refusals hold threads for
-the floor); `auth.sign_in.refusal.work` p99 above floor / 1.5; `auth.sign_in{outcome=not_staff}` rising (a broken `staff`-group permission makes every
+the floor); `auth.sign_in{outcome=busy}` > 0 (100 sign-ins at once on an instance: a guessing flood, or Keycloak so slow that sign-ins
+pile up); `auth.sign_in.refusal.work` p99 above floor / 1.5; `auth.sign_in{outcome=not_staff}` rising (a broken `staff`-group permission makes every
 staff sign-in look like a wrong password); `auth.sign_in{outcome=grant_unavailable}` or `check_unavailable` rising; `auth.sign_up{outcome=unavailable}` or
 `auth.sign_out_everywhere{outcome=unavailable}` rising (a 403 to a create, a broken `staff`-group permission, counts as
 `auth.keycloak.misconfigured` and answers 503); `auth.password_change{outcome=unknown}` > 0 and

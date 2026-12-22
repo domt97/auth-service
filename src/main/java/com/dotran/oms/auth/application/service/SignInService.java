@@ -2,6 +2,7 @@ package com.dotran.oms.auth.application.service;
 
 import com.dotran.oms.auth.application.AuthBudgets;
 import com.dotran.oms.auth.application.CredentialFailureFloor;
+import com.dotran.oms.auth.application.SignInBulkhead;
 import com.dotran.oms.auth.application.Deadline;
 import com.dotran.oms.auth.application.exception.CredentialsRefusedException;
 import com.dotran.oms.auth.application.exception.GrantNotSentException;
@@ -40,7 +41,9 @@ import java.util.concurrent.Executor;
  * Staff sign-in (ADR 0009; CLAUDE.md <i>Sign-in</i>), in this order and no other:
  * <ol>
  *   <li>parse (the controller; 400, not counted, not floored);</li>
- *   <li>availability, before anything that depends on the handle or the password → 503 + Retry-After (not counted);</li>
+ *   <li>the bulkhead, then availability, before anything that depends on the handle or the password → 503 +
+ *       Retry-After (not counted, not floored): no free permit of {@link SignInBulkhead} → Retry-After 1 s, at once;
+ *       the permit is held until the answer, floor included;</li>
  *   <li>the per-(handle, address) counter → 429 above {@code max-attempts} (audited); a store failure fails open;</li>
  *   <li>the password grant: {@code invalid_grant} → refused; a failure <b>before</b> the password was sent (breaker
  *       open or half-open and full, no time left) → 503 and the attempt given back; <b>any failure after it was sent →
@@ -57,6 +60,9 @@ import java.util.concurrent.Executor;
 @Slf4j
 public class SignInService implements SignInUseCase {
 
+    /** The Retry-After of a sign-in refused because the bulkhead is full. */
+    static final Duration BUSY_RETRY_AFTER = Duration.ofSeconds(1);
+
     private final SignInAvailability availability;
     private final SignInLimiter limiter;
     private final IdentityProvider identityProvider;
@@ -64,6 +70,7 @@ public class SignInService implements SignInUseCase {
     private final AuditLog audit;
     private final AuthMetrics metrics;
     private final CredentialFailureFloor floor;
+    private final SignInBulkhead bulkhead;
     private final AuthBudgets budgets;
     private final Duration checkMargin;
     private final int maxAttempts;
@@ -72,7 +79,7 @@ public class SignInService implements SignInUseCase {
 
     public SignInService(SignInAvailability availability, SignInLimiter limiter, IdentityProvider identityProvider,
                          AccountDirectory accounts, AuditLog audit, AuthMetrics metrics, CredentialFailureFloor floor,
-                         AuthBudgets budgets, Duration checkMargin, int maxAttempts, Executor sessionEndExecutor,
+                         SignInBulkhead bulkhead, AuthBudgets budgets, Duration checkMargin, int maxAttempts, Executor sessionEndExecutor,
                          Clock clock) {
         if (maxAttempts < 1) {
             throw new IllegalArgumentException("app.limiter.max-attempts must be at least 1");
@@ -87,6 +94,7 @@ public class SignInService implements SignInUseCase {
         this.audit = audit;
         this.metrics = metrics;
         this.floor = floor;
+        this.bulkhead = bulkhead;
         this.budgets = budgets;
         this.checkMargin = checkMargin;
         this.maxAttempts = maxAttempts;
@@ -96,6 +104,20 @@ public class SignInService implements SignInUseCase {
 
     @Override
     public TokenGrant signIn(Handle handle, Password password, ClientIp clientIp) {
+        // 2. the bulkhead: no wait, nothing here depends on the handle or the password, not counted, not floored
+        if (!bulkhead.tryEnter()) {
+            metrics.signIn(SignInOutcome.BUSY);
+            throw new IdentityProviderUnavailableException("SIGN_IN_BUSY", BUSY_RETRY_AFTER);
+        }
+        try {
+            return signInWithPermit(handle, password, clientIp);
+        } finally {
+            // after the answer is decided, the floor included (refuse() waits for it before throwing)
+            bulkhead.leave();
+        }
+    }
+
+    private TokenGrant signInWithPermit(Handle handle, Password password, ClientIp clientIp) {
         Instant started = clock.instant();
         Deadline deadline = Deadline.after(clock, budgets.signIn());
 
