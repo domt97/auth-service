@@ -10,7 +10,7 @@ public interface AuthMetrics {
     void signOut(Outcome outcome);
 
     enum SignInOutcome {
-        SUCCESS, INVALID, NOT_STAFF, ADMIN, GRANT_UNAVAILABLE, CHECK_UNAVAILABLE, RATE_LIMITED, UNAVAILABLE
+        SUCCESS, INVALID, NOT_STAFF, ADMIN, GRANT_UNAVAILABLE, CHECK_UNAVAILABLE, RATE_LIMITED, UNAVAILABLE, BUSY
     }
 
     /** {@code auth.sign_in{outcome}}. */

@@ -73,6 +73,9 @@ app:
       floor: ${AUTH_SIGN_IN_FLOOR:PT1S}
       # The account read ends this long before the floor does, so the 401 can be written on time.
       check-margin: PT0.1S
+      # At most this many sign-ins at a time (ADR 0009); beyond it 503 + Retry-After: 1 at once, so a flood of guesses
+      # cannot take the threads refresh and sign-out need. Must stay below server.tomcat.threads.max (checked at startup).
+      max-concurrent: ${AUTH_SIGN_IN_MAX_CONCURRENT:100}
   limiter:
     # HMAC key of the counter's Redis keys: required, >= 32 bytes, no default outside localdev. Rotating it resets
     # every counter.

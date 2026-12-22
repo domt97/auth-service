@@ -101,7 +101,7 @@ class ApplicationConfigTest {
     }
 
     @Test
-    @DisplayName("sign-in: budget 5 s, floor 1 s, check margin 0.1 s, Tomcat thread metrics; limiter 5 per 15 min, key secret without a default")
+    @DisplayName("sign-in: budget 5 s, floor 1 s, check margin 0.1 s, at most 100 at a time, Tomcat thread metrics; limiter 5 per 15 min, key secret without a default")
     void signIn() {
         runner.run(context -> {
             Environment env = context.getEnvironment();
@@ -110,6 +110,7 @@ class ApplicationConfigTest {
             assertThat(env.getProperty("app.auth.budget.sign-out-everywhere")).isEqualTo("PT4S");
             assertThat(env.getProperty("app.auth.sign-in.floor")).isEqualTo("PT1S");
             assertThat(env.getProperty("app.auth.sign-in.check-margin")).isEqualTo("PT0.1S");
+            assertThat(env.getProperty("app.auth.sign-in.max-concurrent")).isEqualTo("100");
             assertThat(env.getProperty("server.tomcat.mbeanregistry.enabled")).isEqualTo("true");
             assertThat(env.getProperty("app.limiter.max-attempts")).isEqualTo("5");
             assertThat(env.getProperty("app.limiter.window")).isEqualTo("PT15M");

@@ -3,6 +3,7 @@ package com.dotran.oms.auth.application.service;
 import com.dotran.oms.auth.application.AuthBudgets;
 import com.dotran.oms.auth.application.CredentialFailureFloor;
 import com.dotran.oms.auth.application.Deadline;
+import com.dotran.oms.auth.application.SignInBulkhead;
 import com.dotran.oms.auth.application.exception.CredentialsRefusedException;
 import com.dotran.oms.auth.application.exception.GrantNotSentException;
 import com.dotran.oms.auth.application.exception.IdentityProviderUnavailableException;
@@ -69,13 +70,18 @@ class SignInServiceTest {
     private final AuthMetrics metrics = mock(AuthMetrics.class);
     private final MutableClock clock = new MutableClock(Instant.parse("2026-12-19T10:00:00Z"));
     private final List<Duration> slept = new ArrayList<>();
+    private final SignInBulkhead bulkhead = new SignInBulkhead(100);
+    /** Free permits seen while the floor waits: the permit must still be held then. */
+    private final List<Integer> permitsWhileFloored = new ArrayList<>();
     /** Session ends queued by the service; the test runs them, so "after the answer" is visible. */
     private final List<Runnable> afterAnswer = new ArrayList<>();
     private final SignInService service = new SignInService(availability, limiter, idp, accounts, audit, metrics,
             new CredentialFailureFloor(FLOOR, clock, d -> {
                 slept.add(d);
+                permitsWhileFloored.add(bulkhead.available());
                 clock.advance(d);
             }, metrics),
+            bulkhead,
             new AuthBudgets(Duration.ofSeconds(4), Duration.ofSeconds(3), Duration.ofSeconds(5),
                 Duration.ofSeconds(6), Duration.ofSeconds(4), Duration.ofSeconds(12)),
             Duration.ofMillis(100), 5, afterAnswer::add, clock);
@@ -302,7 +308,7 @@ class SignInServiceTest {
     @DisplayName("the executor refuses the task (queue full): still the 401, ERROR and auth.session.end.failed")
     void sessionEndRejected() {
         SignInService rejecting = new SignInService(availability, limiter, idp, accounts, audit, metrics,
-                new CredentialFailureFloor(FLOOR, clock, d -> clock.advance(d), metrics),
+                new CredentialFailureFloor(FLOOR, clock, d -> clock.advance(d), metrics), new SignInBulkhead(100),
                 new AuthBudgets(Duration.ofSeconds(4), Duration.ofSeconds(3), Duration.ofSeconds(5),
                 Duration.ofSeconds(6), Duration.ofSeconds(4), Duration.ofSeconds(12)),
                 Duration.ofMillis(100), 5, task -> {
@@ -348,15 +354,128 @@ class SignInServiceTest {
     }
 
     @Test
+    @DisplayName("bulkhead full: 503 + Retry-After 1 s at once, auth.sign_in{outcome=busy}; not counted, not floored, nothing called")
+    void busy() {
+        for (int i = 0; i < 100; i++) {
+            assertThat(bulkhead.tryEnter()).isTrue();
+        }
+        assertThatThrownBy(() -> service.signIn(handle, password, ip))
+                .isInstanceOfSatisfying(IdentityProviderUnavailableException.class,
+                        e -> assertThat(e.retryAfter()).isEqualTo(Duration.ofSeconds(1)));
+        verify(metrics).signIn(SignInOutcome.BUSY);
+        verifyNoInteractions(availability, limiter, idp, accounts, audit);
+        assertThat(slept).isEmpty();
+        bulkhead.leave();
+        when(idp.passwordGrant(any(), any(), any())).thenReturn(grant);
+        when(accounts.read(any(), any())).thenReturn(new StaffAccount(USER, false, handle));
+        assertThat(service.signIn(handle, password, ip).userId()).as("a freed permit lets the next one in")
+                .isEqualTo(USER);
+        assertThat(bulkhead.available()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("the permit is given back on every path, and held while the floor waits")
+    void permitReleasedOnEveryPath() {
+        java.util.Map<String, Runnable> paths = new java.util.LinkedHashMap<>();
+        paths.put("200", () -> {
+            when(idp.passwordGrant(any(), any(), any())).thenReturn(grant);
+            when(accounts.read(any(), any())).thenReturn(new StaffAccount(USER, false, handle));
+        });
+        paths.put("401 invalid", () -> when(idp.passwordGrant(any(), any(), any()))
+                .thenThrow(new CredentialsRefusedException()));
+        paths.put("401 not staff", () -> {
+            when(idp.passwordGrant(any(), any(), any())).thenReturn(grant);
+            when(accounts.read(any(), any())).thenReturn(new NotVisible(USER));
+        });
+        paths.put("401 grant failed after sending", () -> when(idp.passwordGrant(any(), any(), any()))
+                .thenThrow(new IllegalStateException("x")));
+        paths.put("429", () -> when(limiter.count(handle, ip)).thenReturn(new Attempt(6, Duration.ofMinutes(3))));
+        paths.put("503 unavailable", () -> when(availability.unavailableFor())
+                .thenReturn(Optional.of(Duration.ofSeconds(7))));
+        paths.put("503 grant not sent", () -> when(idp.passwordGrant(any(), any(), any()))
+                .thenThrow(new GrantNotSentException("BREAKER_OPEN", Duration.ofSeconds(10))));
+        paths.put("an unexpected failure before the grant", () -> when(availability.unavailableFor())
+                .thenThrow(new IllegalStateException("x")));
+        java.util.Set<String> floored = java.util.Set.of("401 invalid", "401 not staff",
+                "401 grant failed after sending");
+        for (var path : paths.entrySet()) {
+            org.mockito.Mockito.reset(availability, limiter, idp, accounts);
+            up();
+            permitsWhileFloored.clear();
+            slept.clear();
+            path.getValue().run();
+            try {
+                service.signIn(handle, password, ip);
+            } catch (RuntimeException expected) {
+                // every outcome but the 200 is an exception here
+            }
+            assertThat(bulkhead.available()).as(path.getKey()).isEqualTo(100);
+            if (floored.contains(path.getKey())) {
+                assertThat(permitsWhileFloored).as(path.getKey() + ": held during the floor").containsExactly(99);
+            } else {
+                assertThat(permitsWhileFloored).as(path.getKey() + ": not floored").isEmpty();
+            }
+        }
+        runAfterAnswer();
+    }
+
+    @Test
+    @DisplayName("100 sign-ins running: the 101st gets a fast 503 without reaching the counter; afterwards all permits are back")
+    void request101() throws Exception {
+        java.util.concurrent.CountDownLatch inGrant = new java.util.concurrent.CountDownLatch(100);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        SignInBulkhead shared = new SignInBulkhead(100);
+        SignInService concurrent = new SignInService(availability, limiter, idp, accounts, audit, metrics,
+                new CredentialFailureFloor(FLOOR, java.time.Clock.systemUTC(), d -> { }, metrics), shared,
+                new AuthBudgets(Duration.ofSeconds(4), Duration.ofSeconds(3), Duration.ofSeconds(5),
+                        Duration.ofSeconds(6), Duration.ofSeconds(4), Duration.ofSeconds(12)),
+                Duration.ofMillis(100), 5, Runnable::run, java.time.Clock.systemUTC());
+        when(idp.passwordGrant(any(), any(), any())).thenAnswer(call -> {
+            inGrant.countDown();
+            release.await();
+            throw new CredentialsRefusedException();
+        });
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(100);
+        try {
+            List<java.util.concurrent.Future<?>> running = new ArrayList<>();
+            for (int i = 0; i < 100; i++) {
+                running.add(pool.submit(() -> concurrent.signIn(handle, password, ip)));
+            }
+            assertThat(inGrant.await(10, java.util.concurrent.TimeUnit.SECONDS)).as("100 inside the grant").isTrue();
+            assertThat(shared.available()).isZero();
+
+            long start = System.nanoTime();
+            assertThatThrownBy(() -> concurrent.signIn(handle, password, ip))
+                    .isInstanceOfSatisfying(IdentityProviderUnavailableException.class,
+                            e -> assertThat(e.retryAfter()).isEqualTo(Duration.ofSeconds(1)));
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).as("at once, no wait")
+                    .isLessThan(FLOOR.dividedBy(2));
+            verify(limiter, org.mockito.Mockito.times(100)).count(handle, ip);
+            verify(metrics).signIn(SignInOutcome.BUSY);
+
+            release.countDown();
+            for (var f : running) {
+                assertThatThrownBy(() -> f.get(10, java.util.concurrent.TimeUnit.SECONDS))
+                        .hasCauseInstanceOf(SignInRefusedException.class);
+            }
+            assertThat(shared.available()).isEqualTo(100);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     @DisplayName("bad settings stop the startup")
     void settings() {
         AuthBudgets budgets = new AuthBudgets(Duration.ofSeconds(4), Duration.ofSeconds(3), Duration.ofSeconds(5),
                 Duration.ofSeconds(6), Duration.ofSeconds(4), Duration.ofSeconds(12));
         CredentialFailureFloor f = new CredentialFailureFloor(FLOOR, clock, d -> { }, metrics);
-        assertThatThrownBy(() -> new SignInService(availability, limiter, idp, accounts, audit, metrics, f, budgets,
+        assertThatThrownBy(() -> new SignInService(availability, limiter, idp, accounts, audit, metrics, f, new SignInBulkhead(100), budgets,
                 FLOOR, 5, Runnable::run, clock)).as("margin not below the floor")
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new SignInService(availability, limiter, idp, accounts, audit, metrics, f, budgets,
+        assertThatThrownBy(() -> new SignInService(availability, limiter, idp, accounts, audit, metrics, f, new SignInBulkhead(100), budgets,
                 Duration.ofMillis(100), 0, Runnable::run, clock)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SignInBulkhead(0)).isInstanceOf(IllegalArgumentException.class);
     }
 }
