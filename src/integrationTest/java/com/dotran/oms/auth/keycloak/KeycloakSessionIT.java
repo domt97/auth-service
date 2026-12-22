@@ -4,12 +4,10 @@ import com.dotran.oms.auth.application.Deadline;
 import com.dotran.oms.auth.application.port.out.AccountDirectory;
 import com.dotran.oms.auth.application.port.out.AccountDirectory.NotVisible;
 import com.dotran.oms.auth.application.port.out.AccountDirectory.StaffAccount;
+import com.dotran.oms.auth.support.KeycloakContainers;
 import com.dotran.oms.core.domain.id.UserId;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.github.dockerjava.api.model.ExposedPort;
-import com.github.dockerjava.api.model.PortBinding;
-import com.github.dockerjava.api.model.Ports;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -18,10 +16,8 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.utility.MountableFile;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -38,7 +34,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 /**
- * auth-service against a real Keycloak 26.8.2 importing the development realm (byte-equal copy, RealmCopyDriftIT),
+ * auth-service against a real Keycloak ({@link KeycloakContainers}: the development realm and its password list),
  * with real tokens: the gateway's client-credentials token passes; order-service's service token and a user's access
  * token do not. Refresh, sign-out (twice), refresh after sign-out; the account read of the staff-group permission
  * (owner visible, platform.admin not). The secrets are the development repo's local-only values. "Refresh while locked
@@ -51,33 +47,14 @@ class KeycloakSessionIT {
 
     static final String OWNER_ID = "00000000-0000-4000-a000-000000000002";
     static final String ADMIN_ID = "00000000-0000-4000-a000-000000000001";
-    static final String PASSWORD = "local-password";
+    static final String PASSWORD = KeycloakContainers.USER_PASSWORD;
 
     @Container
-    static final GenericContainer<?> KEYCLOAK = new GenericContainer<>("quay.io/keycloak/keycloak:26.8.2")
-            .withExposedPorts(8080)
-            .withEnv(Map.of(
-                    "KC_BOOTSTRAP_ADMIN_USERNAME", "admin",
-                    "KC_BOOTSTRAP_ADMIN_PASSWORD", "local-admin",
-                    "OMS_GATEWAY_CLIENT_SECRET", "local-oms-gateway-secret",
-                    "ORDER_SERVICE_CLIENT_SECRET", "local-order-service-secret",
-                    "OPS_CLIENT_SECRET", "local-ops-secret",
-                    "OMS_LOCAL_USER_PASSWORD", PASSWORD,
-                    "OMS_AUTH_CLIENT_SECRET", "local-oms-auth-secret",
-                    "OMS_AUTH_ADMIN_CLIENT_SECRET", "local-oms-auth-admin-secret"))
-            .withCopyFileToContainer(MountableFile.forClasspathResource("keycloak/realm-oms.json"),
-                    "/opt/keycloak/data/import/realm-oms.json")
-            .withCommand("start-dev", "--import-realm")
-            // Published on 127.0.0.1 only, as in the development compose: published on every interface, Docker Desktop
-            // shows Keycloak a non-private source address and the realm (sslRequired: external) answers 403.
-            .withCreateContainerCmdModifier(cmd -> cmd.getHostConfig().withPortBindings(
-                    new PortBinding(Ports.Binding.bindIp("127.0.0.1"), ExposedPort.tcp(8080))))
-            .waitingFor(Wait.forLogMessage(".*Listening on: http://0\\.0\\.0\\.0:8080.*", 1)
-                    .withStartupTimeout(Duration.ofMinutes(3)));
+    static final GenericContainer<?> KEYCLOAK = KeycloakContainers.create();
 
     /** 127.0.0.1, where the port is published. */
     static String keycloak() {
-        return "http://127.0.0.1:" + KEYCLOAK.getMappedPort(8080);
+        return KeycloakContainers.url(KEYCLOAK);
     }
 
     @DynamicPropertySource

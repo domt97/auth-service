@@ -441,11 +441,12 @@ class AuthControllerSliceTest {
 
     /**
      * The change-password contract with oms-gateway (workspace integration.md → REST — auth-service): these (status, code) pairs all mean "the
-     * password did not change"; anything else, 503 PASSWORD_CHANGE_UNKNOWN first, means "maybe changed". A new
-     * "not changed" answer must be added here and in the gateway's list together.
+     * password did not change": the six of the use case and the four given before the controller (security and the
+     * request guard; the use case is never called). Anything else, 503 PASSWORD_CHANGE_UNKNOWN first, means "maybe
+     * changed". A new "not changed" answer must be added here and in the gateway's list together.
      */
     @Test
-    @DisplayName("change password, gateway contract: every 'not changed' answer is one of the gateway's allow-list; PASSWORD_CHANGE_UNKNOWN is not on it")
+    @DisplayName("change password, gateway contract: every 'not changed' answer, the four before the controller included, is one of the gateway's allow-list; PASSWORD_CHANGE_UNKNOWN is not on it")
     void changePasswordAllowList() throws Exception {
         java.util.Set<String> allowList = java.util.Set.of("400 VALIDATION", "401 SESSION_ENDED",
                 "422 CURRENT_PASSWORD_INVALID", "422 PASSWORD_POLICY", "429 RATE_LIMITED", "503 AUTH_UNAVAILABLE");
@@ -470,6 +471,33 @@ class AuthControllerSliceTest {
             seen.add(pair);
         }
         assertThat(seen).isEqualTo(allowList);
+
+        // the four answers given before the controller runs also mean "not changed" (workspace integration.md): the
+        // gateway keeps the session on them; pinned here with the six above so the two lists change together
+        java.util.Set<String> beforeController = java.util.Set.of("401 UNAUTHENTICATED", "403 FORBIDDEN",
+                "413 PAYLOAD_TOO_LARGE", "415 UNSUPPORTED_MEDIA_TYPE");
+        org.mockito.Mockito.clearInvocations(changePassword);
+        java.util.Map<MockHttpServletRequestBuilder, String> early = new java.util.LinkedHashMap<>();
+        early.put(changeRequest(passwords(PASSWORD, NEW_PASSWORD), "203.0.113.7"), "401 UNAUTHENTICATED");
+        early.put(changeRequest(passwords(PASSWORD, NEW_PASSWORD), "203.0.113.7").with(client("oms-auth")),
+                "403 FORBIDDEN");
+        early.put(changeRequest(passwords(PASSWORD, "x".repeat(5000)), "203.0.113.7").with(client("oms-gateway")),
+                "413 PAYLOAD_TOO_LARGE");
+        early.put(post(CHANGE_PASSWORD).contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .content("currentPassword=" + PASSWORD).header("X-Oms-Client-Ip", "203.0.113.7")
+                .with(client("oms-gateway")), "415 UNSUPPORTED_MEDIA_TYPE");
+        java.util.Set<String> seenEarly = new java.util.HashSet<>();
+        for (var e : early.entrySet()) {
+            var response = mvc.perform(e.getKey()).andReturn().getResponse();
+            String pair = response.getStatus() + " " + com.jayway.jsonpath.JsonPath.read(
+                    response.getContentAsString(), "$.code");
+            assertThat(pair).isEqualTo(e.getValue());
+            assertThat(response.getContentAsString()).as(e.getValue()).doesNotContain(PASSWORD)
+                    .doesNotContain(NEW_PASSWORD);
+            seenEarly.add(pair);
+        }
+        assertThat(seenEarly).isEqualTo(beforeController);
+        verifyNoInteractions(changePassword);
 
         doThrow(new PasswordChangeUnknownException(Duration.ofSeconds(5)))
                 .when(changePassword).changePassword(any(), any(), any(), any());
