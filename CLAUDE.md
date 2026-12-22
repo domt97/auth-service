@@ -29,14 +29,20 @@ the management port **9088**.
 Every endpoint also answers 401 (no or bad token, wrong audience), 403 FORBIDDEN (`azp` not `oms-gateway`), 415 (not
 JSON) and 413 (body over 4 KB, also chunked). Budgets: sign-in 5 s, refresh 4 s, sign-out 3 s, sign-up 6 s, sign out
 everywhere 4 s, change password 12 s (`app.auth.budget.*`; at least 3 × `minimum-left` + 7 s, and `minimum-left` at most 1.66 s, checked at startup); the
-gateway's timeout must be longer. The gateway owns the `userId` in the path
+gateway's timeout must be longer: raising an `AUTH_*_BUDGET` means raising the gateway's timeout for that call too, or
+the gateway gives up while this service still works (a password change then reads as "maybe changed"). The gateway owns the `userId` in the path
 (the signed-in user's own) and the per-address sign-up limit (BR-USR-10); this service has no sign-up counter.
 
 ### Sign-up and sign out everywhere (`SignUpService`, `SignOutEverywhereService`)
 - Sign-up parses in the service, so every refusal that carries an address is audited (a missing or invalid
   `X-Oms-Client-Ip` or a malformed body is refused by the controller, unaudited: there is no address to write) (`event=SIGN_UP_REFUSED reason=INVALID_INPUT|HANDLE_TAKEN|
   PASSWORD_POLICY clientIp=…`): `Handle.parse`, then `NewPassword.of` (BR-USR-09: 12..128 characters, not the handle
-  ignoring ASCII case; the realm's `passwordPolicy` says the same and is the backstop). One admin `POST users` with a
+  ignoring ASCII case; the realm's `passwordPolicy` says the same and is the backstop). The realm also refuses a
+  password on its common-password list (development `docker/keycloak/password-blacklists/`, any case): Keycloak's 400
+  `invalidPasswordBlacklistedMessage`, mapped like every `invalidPassword…` code to 422 PASSWORD_POLICY, on sign-up
+  (no user is created) and change password (nothing changes; `AccountActionsIT`). Keycloak checks the list with a
+  Bloom filter (Keycloak's default false-positive probability, 0.0001; development `docs/local-data.md`), so about 1 in
+  10,000 unlisted passwords is refused too: the same 422, the user picks another. One admin `POST users` with a
   fixed body: the handle, `enabled`, group `/staff`, one non-temporary password; the id comes from `Location` (only
   its `/admin/realms/<realm>/users/<uuid>` tail is matched; a 201 without it → 503, the user exists, a retry → 409). No
   attempt counter, no floor: sign-up tells by rule that a handle is taken.
@@ -44,10 +50,12 @@ gateway's timeout must be longer. The gateway owns the `userId` in the path
   `auth.sign_out_everywhere{outcome=not_visible}` with a WARN.
 
 ### Change password (`ChangePasswordService`)
-**The contract with the gateway** (workspace `integration.md` → *REST — auth-service*): the six (status, code) pairs
-marked "not changed" above say the password did not change (the gateway keeps the session on five of them; 401
-SESSION_ENDED deletes it); anything else (503 PASSWORD_CHANGE_UNKNOWN, a 500, a timeout) means "maybe changed" and it
-deletes the session. `AuthControllerSliceTest.changePasswordAllowList` pins the list: a new "not changed" answer
+**The contract with the gateway** (workspace `integration.md` → *REST — auth-service*): ten (status, code) pairs say
+the password did not change: the six marked "not changed" above (the gateway keeps the session on five of them; 401
+SESSION_ENDED deletes it) and the four answered before the controller (401 UNAUTHENTICATED, 403 FORBIDDEN, 413
+PAYLOAD_TOO_LARGE, 415 UNSUPPORTED_MEDIA_TYPE; the gateway keeps the session and answers 503). Anything else (503
+PASSWORD_CHANGE_UNKNOWN, a 500, a timeout) means "maybe changed" and it deletes the session.
+`AuthControllerSliceTest.changePasswordAllowList` pins all ten: a new "not changed" answer
 goes there and into the gateway's list together. The order (12 s from the start of the request):
 1. Parse (controller): `StaffUserId.parse`, `Password.of(currentPassword)`, `ClientIp.parse`. 400, not counted.
 2. Read the account (`KeycloakAccountDirectory`, the held admin token, which also gives the handle): not visible or a
@@ -151,6 +159,11 @@ valid service token (audience `oms-auth-internal`, checked by oms-core's decoder
   Keycloak. Both breakers leave OPEN **by themselves** after 10 s (`automaticTransitionFromOpenToHalfOpenEnabled`):
   step 2 never asks a breaker for permission, so without it sign-in would stay at 503 until some refresh or sign-out
   asked. The held admin token counts as expired 10 s early (clock skew).
+- The realm rotates refresh tokens (`revokeRefreshToken`, no reuse): each refresh answers a new one. A rotated-out
+  token → 401 SESSION_ENDED, and that reuse kills the whole chain (the newest token too) while the Keycloak session
+  stays open until its idle timeout. A sign-out with any refused token (the reused one, the newest, one rotated out by
+  an ordinary refresh, one of a session already over) is a 204 and a `keycloak-token` breaker success, and ends the
+  session when one is still open: the gateway's clean-up after a refused refresh relies on it (`RefreshRotationIT`, development smoke K2–K4).
 - An unusable 200 to a **refresh** that still carries a refresh token gets that session ended inline (not a breaker
   outcome); for a password grant the session is handed back and ended after the answer (sign-in step 4).
 
@@ -215,10 +228,11 @@ com.dotran.oms.auth
 
 - `./gradlew test`: unit, slice, config and log-capture tests (no Docker; Redis is pointed at a closed port, so the
   counter fails open). `./gradlew integrationTest`: the real servers (ports), a Redis 7 container (`SignInIT`, `AccountActionsIT`,
-  `SignInTimingIT`; users the realm lacks are created through the master admin; CHANGED_SIGNED_OUT has no IT,
-  as making the new-password grant fail needs fault injection: unit tests only), and a Keycloak 26.8.2 container importing `src/integrationTest/resources/keycloak/realm-oms.json`, a
-  byte-equal copy of the development realm (`RealmCopyDriftIT` checks it locally; copy the file again after a realm
-  change). The container's port is published on 127.0.0.1 only: published on every interface, Docker Desktop shows
+  `SignInTimingIT`, `RefreshRotationIT`, `RequestIdIT`, all through `SignInContainers`; users the realm lacks are created through the master admin; CHANGED_SIGNED_OUT has no IT,
+  as making the new-password grant fail needs fault injection: unit tests only), and a Keycloak 26.8.2 container built in one place (`support/KeycloakContainers`) importing
+  `src/integrationTest/resources/keycloak/realm-oms.json` with the common-password list beside it
+  (`keycloak/password-blacklists/`, the list and its SecLists licence notice): byte-equal copies of the development
+  repo's files (`RealmCopyDriftIT` checks all three locally; copy them again after a change there). The container's port is published on 127.0.0.1 only: published on every interface, Docker Desktop shows
   Keycloak a non-private address and the realm (`sslRequired: external`) answers 403.
 - Locally `../oms-core` is used as a composite build; CI uses `coreVersion` from GitHub Packages (ADR 0005). The
   oms-core package must grant this repository read access (*Package settings → Manage Actions access*), or CI cannot
@@ -261,7 +275,7 @@ signs every user out on change).
 - Rotating `OMS_AUTH_LIMITER_KEY` resets every sign-in counter.
 - Sign out everywhere ends the sessions, not the access tokens already issued: BR-USR-11's "within 5 minutes" holds
   only while the realm's `accessTokenLifespan` stays 300 s.
-- `AccountActionsIT` shares the Keycloak container with `SignInIT`, which expects the platform admin to hold no
+- `AccountActionsIT`, `RefreshRotationIT` and `RequestIdIT` share the Keycloak container with `SignInIT`, which expects the platform admin to hold no
   session: a test that opens one must end it.
 - The `sessionEndExecutor` bean (a `ThreadPoolTaskExecutor`) makes Boot's `applicationTaskExecutor` back off: any
   future `@Async` or MVC async work would run on its 2 threads. Give such work its own executor.

@@ -1,14 +1,11 @@
 package com.dotran.oms.auth.signin;
 
+import com.dotran.oms.auth.support.KeycloakContainers;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.github.dockerjava.api.model.ExposedPort;
-import com.github.dockerjava.api.model.PortBinding;
-import com.github.dockerjava.api.model.Ports;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
-import org.testcontainers.utility.MountableFile;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -23,38 +20,20 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * One Keycloak 26.8.2 (the development realm, byte-equal copy) and one Redis 7 for the sign-in ITs, started once per
+ * One Keycloak ({@link KeycloakContainers}: the development realm and its password list) and one Redis 7 for the sign-in ITs, started once per
  * JVM (Testcontainers' reaper removes them). Users the realm does not have (disabled, pending action, one-time code,
  * outside {@code staff}, a user to lock) are created through the master realm's bootstrap admin.
  */
 final class SignInContainers {
 
-    static final String PASSWORD = "local-password";
+    static final String PASSWORD = KeycloakContainers.USER_PASSWORD;
     static final String OWNER_ID = "00000000-0000-4000-a000-000000000002";
     static final String ADMIN_ID = "00000000-0000-4000-a000-000000000001";
     static final HttpClient HTTP = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(5)).build();
     static final ObjectMapper JSON = new ObjectMapper();
 
-    static final GenericContainer<?> KEYCLOAK = new GenericContainer<>("quay.io/keycloak/keycloak:26.8.2")
-            .withExposedPorts(8080)
-            .withEnv(Map.of(
-                    "KC_BOOTSTRAP_ADMIN_USERNAME", "admin",
-                    "KC_BOOTSTRAP_ADMIN_PASSWORD", "local-admin",
-                    "OMS_GATEWAY_CLIENT_SECRET", "local-oms-gateway-secret",
-                    "ORDER_SERVICE_CLIENT_SECRET", "local-order-service-secret",
-                    "OPS_CLIENT_SECRET", "local-ops-secret",
-                    "OMS_LOCAL_USER_PASSWORD", PASSWORD,
-                    "OMS_AUTH_CLIENT_SECRET", "local-oms-auth-secret",
-                    "OMS_AUTH_ADMIN_CLIENT_SECRET", "local-oms-auth-admin-secret"))
-            .withCopyFileToContainer(MountableFile.forClasspathResource("keycloak/realm-oms.json"),
-                    "/opt/keycloak/data/import/realm-oms.json")
-            .withCommand("start-dev", "--import-realm")
-            // 127.0.0.1 only (see KeycloakSessionIT): otherwise the realm (sslRequired: external) answers 403
-            .withCreateContainerCmdModifier(cmd -> cmd.getHostConfig().withPortBindings(
-                    new PortBinding(Ports.Binding.bindIp("127.0.0.1"), ExposedPort.tcp(8080))))
-            .waitingFor(Wait.forLogMessage(".*Listening on: http://0\\.0\\.0\\.0:8080.*", 1)
-                    .withStartupTimeout(Duration.ofMinutes(3)));
+    static final GenericContainer<?> KEYCLOAK = KeycloakContainers.create();
 
     static final GenericContainer<?> REDIS = new GenericContainer<>("redis:7").withExposedPorts(6379)
             .waitingFor(Wait.forLogMessage(".*Ready to accept connections.*", 1));
@@ -68,7 +47,7 @@ final class SignInContainers {
     }
 
     static String keycloak() {
-        return "http://127.0.0.1:" + KEYCLOAK.getMappedPort(8080);
+        return KeycloakContainers.url(KEYCLOAK);
     }
 
     static void properties(DynamicPropertyRegistry registry) {
@@ -151,6 +130,26 @@ final class SignInContainers {
         JsonNode list = JSON.readTree(found.body());
         assertThat(list.size()).as("user " + handle).isEqualTo(1);
         return list.get(0).get("id").asText();
+    }
+
+    /**
+     * Waits until the service holds its admin token (the scheduler fetches it after startup; until then sign-in and
+     * the admin writes answer 503). Probes with sign out everywhere on the platform admin: it touches neither the
+     * {@code keycloak-token} breaker nor a sign-in counter, and ends nothing (the admin client cannot see that user).
+     */
+    static void awaitReady(int port, String gateway) throws Exception {
+        for (int i = 0; i < 100; i++) {
+            int status = HTTP.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port
+                            + "/internal/v1/auth/users/" + ADMIN_ID + "/sessions/sign-out"))
+                    .header("Authorization", "Bearer " + gateway).header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.discarding())
+                    .statusCode();
+            if (status != 503) {
+                return;
+            }
+            Thread.sleep(200);
+        }
+        throw new AssertionError("admin writes kept answering 503 (no admin token, or misconfigured)");
     }
 
     static int sessions(String userId) throws Exception {

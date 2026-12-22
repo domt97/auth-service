@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Sign-up and sign out everywhere through the service against a real Keycloak 26.8.2 (the realm of the development
  * repo): a new user lands in {@code staff} and can sign in; a taken handle, the platform admin's handle and the loser
  * of two simultaneous sign-ups get 409; the realm's password policy answers the 400 shape the adapter reads, and
- * leaves no user; sign out everywhere ends every session; a platform admin's is a 204 that changes nothing. Change
+ * leaves no user, as does a password on the common-password list (also on change password); sign out everywhere ends every session; a platform admin's is a 204 that changes nothing. Change
  * password: the old password and every old session stop working, the history answers 422, a wrong current password
  * 422 until the counter answers 429, a platform admin's id 401.
  */
@@ -48,14 +48,7 @@ class AccountActionsIT {
     @BeforeEach
     void ready() throws Exception {
         gateway = SignInContainers.gatewayToken();
-        // the admin token is fetched by the scheduler after startup; until then the admin writes answer 503
-        for (int i = 0; i < 100; i++) {
-            if (signOutEverywhere(SignInContainers.ADMIN_ID).statusCode() != 503) {
-                return;
-            }
-            Thread.sleep(200);
-        }
-        throw new AssertionError("admin writes kept answering 503 (no admin token, or misconfigured)");
+        SignInContainers.awaitReady(port, gateway);
     }
 
     private static String handle() {
@@ -166,6 +159,55 @@ class AccountActionsIT {
         }
         assertThat(JSON.readTree(SignInContainers.admin("GET", "/users?exact=true&username=" + handle, null).body())
                 .size()).as("no user left behind").isZero();
+    }
+
+    /** On development's common-password list (BR-USR-09); long enough and unlike any handle, so only the list refuses it. */
+    private static final String LISTED = "password1234";
+
+    @Test
+    @DisplayName("sign-up with a listed password → 422 PASSWORD_POLICY and no user; Keycloak's own answer is the 400 invalidPasswordBlacklistedMessage (pinned)")
+    void listedPasswordOnSignUp() throws Exception {
+        String handle = handle();
+        HttpResponse<String> refused = signUp(handle, LISTED);
+        assertThat(refused.statusCode()).as(refused.body()).isEqualTo(422);
+        assertThat(JSON.readTree(refused.body()).get("code").asText()).isEqualTo("PASSWORD_POLICY");
+        assertThat(refused.body()).doesNotContain(LISTED);
+        HttpResponse<String> direct = HTTP.send(HttpRequest.newBuilder(URI.create(SignInContainers.keycloak()
+                        + "/admin/realms/oms/users")).header("Authorization", "Bearer " + adminClientToken())
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"username\":\"" + handle + "\",\"enabled\":true,"
+                        + "\"groups\":[\"/staff\"],\"credentials\":[{\"type\":\"password\",\"value\":\""
+                        + LISTED.toUpperCase() + "\",\"temporary\":false}]}")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(direct.statusCode()).as(direct.body()).isEqualTo(400);
+        assertThat(JSON.readTree(direct.body()).get("error").asText()).isEqualTo("invalidPasswordBlacklistedMessage");
+        assertThat(JSON.readTree(SignInContainers.admin("GET", "/users?exact=true&username=" + handle, null).body())
+                .size()).as("no user left behind").isZero();
+    }
+
+    @Test
+    @DisplayName("change password to a listed password (any case) → 422 PASSWORD_POLICY from Keycloak's 400 invalidPasswordBlacklistedMessage (pinned): the old password still signs in, the session is kept")
+    void listedPasswordOnChange() throws Exception {
+        String handle = handle();
+        String id = JSON.readTree(signUp(handle, PW).body()).get("userId").asText();
+        String kept = JSON.readTree(signIn(handle, PW).body()).get("refreshToken").asText();
+        for (String listed : List.of(LISTED, LISTED.toUpperCase())) {
+            HttpResponse<String> refused = changePassword(id, PW, listed);
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(422);
+            assertThat(JSON.readTree(refused.body()).get("code").asText()).isEqualTo("PASSWORD_POLICY");
+        }
+        // the service's 422 comes from Keycloak's reset (the local NewPassword check accepts it): pin that answer
+        HttpResponse<String> reset = HTTP.send(HttpRequest.newBuilder(URI.create(SignInContainers.keycloak()
+                        + "/admin/realms/oms/users/" + id + "/reset-password"))
+                .header("Authorization", "Bearer " + adminClientToken()).header("Content-Type", "application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString("{\"type\":\"password\",\"value\":\"" + LISTED
+                        + "\",\"temporary\":false}")).build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(reset.statusCode()).as(reset.body()).isEqualTo(400);
+        assertThat(JSON.readTree(reset.body()).get("error").asText()).isEqualTo("invalidPasswordBlacklistedMessage");
+        HttpResponse<String> refreshed = refresh(kept);
+        assertThat(refreshed.statusCode()).as("the session was kept").isEqualTo(200);
+        assertThat(signIn(handle, PW).statusCode()).as("the password did not change").isEqualTo(200);
+        assertThat(signIn(handle, LISTED).statusCode()).isEqualTo(401);
     }
 
     @Test
