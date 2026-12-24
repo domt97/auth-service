@@ -2,8 +2,8 @@
 
 Part of the OMS. System-wide map, rules and other services: **`oms-workspace`**
 (https://github.com/domt97/oms-workspace — `CLAUDE.md`, `architecture/`). The design of this service is ADR 0009 (staff
-sign-in through an OMS form) on top of ADR 0008 (store staff identity); its rules are BR-USR-07..13; its rollout is
-step 7c of `architecture/plans/store-staff-auth.md`. How much review a change gets: workspace `CLAUDE.md` → *Review
+sign-in through an OMS form) on top of ADR 0008 (store staff identity); its rules are BR-USR-07..13; its flow is
+`architecture/flows/store-staff-access.md`. How much review a change gets: workspace `CLAUDE.md` → *Review
 policy*. Branches, CI and oms-core releases: workspace `architecture/delivery.md`.
 
 ## Owns
