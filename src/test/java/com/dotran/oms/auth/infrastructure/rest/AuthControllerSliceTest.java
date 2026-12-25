@@ -282,6 +282,16 @@ class AuthControllerSliceTest {
     }
 
     @Test
+    @DisplayName("sign-in: an older handle without a letter still signs in (BR-USR-08)")
+    void signInWithoutALetter() throws Exception {
+        when(signIn.signIn(eq(Handle.parse("123456")), any(), any())).thenReturn(new TokenGrant(UserId.of("user-1"),
+                "123456", AccessToken.of("at-1"), 300, RefreshToken.of("rt-2"), 2100));
+        mvc.perform(signInRequest(credentials("123456", PASSWORD), "203.0.113.7").with(client("oms-gateway")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.displayName").value("123456"));
+    }
+
+    @Test
     @DisplayName("sign-in: address header missing or invalid → 400 VALIDATION (never remoteAddr); bad handle or password → 400; nothing echoed")
     void signInValidation() throws Exception {
         for (String ip : new String[]{null, "", "cafe", "999.1.1.1", "203.0.113.7, 10.0.0.1"}) {
