@@ -196,7 +196,7 @@ com.dotran.oms.auth
     ├── web                    RequestGuardFilter (415, 413, no-store), AccessLogFilter
     ├── security               SecurityConfig, GatewayClientRule, ManagementPortRequestMatcher, denial metrics
     └── metrics, config        MicrometerAuthMetrics; the clock, the budgets, the floor, the session-end executor,
-                               SignInService
+                               SignInService; JsonOnlyConfig
 ```
 
 ## Invariants (security boundary: passwords and tokens pass through here)
@@ -204,13 +204,18 @@ com.dotran.oms.auth
 1. **Nothing secret in a log line**, `toString`, exception message or metric: passwords, refresh and access tokens,
    client secrets, `Authorization` values, and the handle of a sign-in or sign-up.
    - oms-core's request logging stays off (`app.logging.http.enabled: false`), `spring.mvc.log-request-details: false`,
-     JSON parse errors do not quote the body (`spring.jackson.parser.include-source-in-location: false`).
+     JSON parse errors do not quote the whole body (`spring.jackson.parser.include-source-in-location: false`), but their
+     message can still hold a value: never log it. Spring's form filter is off (`spring.mvc.formcontent.filter.enabled`):
+     it would read a form body of any size before the token check.
    - The loggers pinned at INFO in `application.yaml` are **never lowered** (they log bodies, arguments or headers
      below INFO). `ApplicationConfigTest` checks each pin.
    - **No Bean Validation** (no `spring-boot-starter-validation`): a validation failure logs the rejected value. The
      domain checks values, and every type holding a secret redacts `toString` and is listed in `RedactionTest`.
+   - Every answer is JSON whatever `Accept` asks for (`JsonOnlyConfig`): with `text/html` honoured, every handler fails and
+     Spring logs the original exception.
    - Error logs carry the exception class only (`AuthExceptionHandler`): an unexpected 500 logs a stack trace with every
-     message removed; a JSON parse error answers a fixed message.
+     message removed (`RedactedTest`: a handler that fails itself sends the original exception to Tomcat's log);
+     a JSON parse error answers a fixed message.
    - `SecretLoggingDebugTest` and `SecretLoggingTraceTest` run the shipped configuration with the root logger at DEBUG
      and TRACE, send real requests and fail on any secret in any line, startup included. Release blockers (ADR 0009);
      part of `./gradlew test`.

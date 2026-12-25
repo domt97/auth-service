@@ -21,7 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 
 /**
- * Before anything reads a body (after the request id, before {@code FormContentFilter} and security), on
+ * Before anything reads a body (after the request id, before security), on
  * {@code /internal/**}:
  * <ul>
  *   <li>{@code Cache-Control: no-store} on every answer (tokens);</li>

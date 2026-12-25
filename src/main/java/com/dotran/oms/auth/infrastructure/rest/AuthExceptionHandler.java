@@ -149,6 +149,9 @@ public class AuthExceptionHandler extends GlobalExceptionHandler {
                                                              @NonNull WebRequest request) {
         HttpStatus status = HttpStatus.resolve(statusCode.value());
         HttpStatus known = status == null ? HttpStatus.INTERNAL_SERVER_ERROR : status;
+        if (known.is5xxServerError()) {
+            logError(ex);
+        }
         String path = request instanceof ServletWebRequest servlet ? servlet.getRequest().getRequestURI() : null;
         return new ResponseEntity<>(error(known, known.name(), known.getReasonPhrase(), path), headers, known);
     }
@@ -182,8 +185,9 @@ public class AuthExceptionHandler extends GlobalExceptionHandler {
     /** A copy of a throwable chain with class names and stack frames only (no message, no suppressed). */
     static final class Redacted extends RuntimeException {
 
-        private Redacted(String className) {
-            super(className, null, false, true);
+        /** The cause goes in here: {@code initCause} is refused once this constructor was given one, even null. */
+        private Redacted(String className, Throwable cause) {
+            super(className, cause, false, true);
         }
 
         static Redacted of(Throwable t) {
@@ -191,11 +195,9 @@ public class AuthExceptionHandler extends GlobalExceptionHandler {
         }
 
         private static Redacted copy(Throwable t, int depth) {
-            Redacted r = new Redacted(t.getClass().getName());
+            Throwable cause = t.getCause() == null || depth == 8 ? null : copy(t.getCause(), depth + 1);
+            Redacted r = new Redacted(t.getClass().getName(), cause);
             r.setStackTrace(t.getStackTrace());
-            if (t.getCause() != null && t.getCause() != t && depth < 8) {
-                r.initCause(copy(t.getCause(), depth + 1));
-            }
             return r;
         }
 
