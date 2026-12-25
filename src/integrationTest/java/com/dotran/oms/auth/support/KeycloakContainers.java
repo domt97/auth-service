@@ -30,17 +30,18 @@ public final class KeycloakContainers {
     public static GenericContainer<?> create() {
         return new GenericContainer<>(IMAGE)
                 .withExposedPorts(8080)
-                .withEnv(Map.of(
-                        "KC_BOOTSTRAP_ADMIN_USERNAME", "admin",
-                        "KC_BOOTSTRAP_ADMIN_PASSWORD", "local-admin",
-                        "OMS_GATEWAY_CLIENT_SECRET", "local-oms-gateway-secret",
-                        "ORDER_SERVICE_CLIENT_SECRET", "local-order-service-secret",
-                        "OPS_CLIENT_SECRET", "local-ops-secret",
-                        "OMS_LOCAL_USER_PASSWORD", USER_PASSWORD,
-                        "OMS_AUTH_CLIENT_SECRET", "local-oms-auth-secret",
-                        "OMS_AUTH_ADMIN_CLIENT_SECRET", "local-oms-auth-admin-secret",
+                .withEnv(Map.ofEntries(
+                        Map.entry("KC_BOOTSTRAP_ADMIN_USERNAME", "admin"),
+                        Map.entry("KC_BOOTSTRAP_ADMIN_PASSWORD", "local-admin"),
+                        Map.entry("OMS_GATEWAY_CLIENT_SECRET", "local-oms-gateway-secret"),
+                        Map.entry("ORDER_SERVICE_CLIENT_SECRET", "local-order-service-secret"),
+                        Map.entry("CART_SERVICE_CLIENT_SECRET", "local-cart-service-secret"),
+                        Map.entry("OPS_CLIENT_SECRET", "local-ops-secret"),
+                        Map.entry("OMS_LOCAL_USER_PASSWORD", USER_PASSWORD),
+                        Map.entry("OMS_AUTH_CLIENT_SECRET", "local-oms-auth-secret"),
+                        Map.entry("OMS_AUTH_ADMIN_CLIENT_SECRET", "local-oms-auth-admin-secret"),
                         // as in the development compose: where the realm's passwordBlacklist policy reads its list
-                        "KC_SPI_PASSWORD_POLICY__PASSWORD_BLACKLIST__BLACKLISTS_PATH", LIST_DIR))
+                        Map.entry("KC_SPI_PASSWORD_POLICY__PASSWORD_BLACKLIST__BLACKLISTS_PATH", LIST_DIR)))
                 .withCopyFileToContainer(MountableFile.forClasspathResource("keycloak/realm-oms.json"),
                         "/opt/keycloak/data/import/realm-oms.json")
                 .withCopyFileToContainer(MountableFile.forClasspathResource(
