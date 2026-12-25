@@ -36,10 +36,35 @@ class SignInTypesTest {
                     .hasMessage("username is invalid");
         }
 
+        @ParameterizedTest
+        @ValueSource(strings = {"abc", "A12", "1.a", "___z"})
+        @DisplayName("a new handle: one letter is enough, in either case")
+        void newHandle(String raw) {
+            assertThat(Handle.parseNew(raw)).isEqualTo(Handle.parse(raw));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"123", "0905550005", "1.2", "___",
+                "1234567890123456789012345678901234567890123456789012345678901234"})
+        @DisplayName("without a letter: refused as a new handle, still valid for an existing account (BR-USR-08)")
+        void noLetter(String raw) {
+            assertThatThrownBy(() -> Handle.parseNew(raw)).isInstanceOf(InvalidInputException.class)
+                    .hasMessage("username is invalid");
+            assertThat(Handle.parse(raw).value()).isEqualTo(raw);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"", "ab", "own er", "owner@oms.test", "service-account-x1", "\u212Aelvin", "\u212A12"})
+        @DisplayName("a new handle: refused for everything parse refuses")
+        void newHandleInvalid(String raw) {
+            assertThatThrownBy(() -> Handle.parseNew(raw)).isInstanceOf(InvalidInputException.class);
+        }
+
         @Test
         @DisplayName("null and 65 characters rejected; toString shows nothing")
         void edges() {
             assertThatThrownBy(() -> Handle.parse(null)).isInstanceOf(InvalidInputException.class);
+            assertThatThrownBy(() -> Handle.parseNew(null)).isInstanceOf(InvalidInputException.class);
             assertThatThrownBy(() -> Handle.parse("a".repeat(65))).isInstanceOf(InvalidInputException.class);
             assertThat(Handle.parse("owner").toString()).doesNotContain("owner");
         }

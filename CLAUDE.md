@@ -36,7 +36,8 @@ the gateway gives up while this service still works (a password change then read
 ### Sign-up and sign out everywhere (`SignUpService`, `SignOutEverywhereService`)
 - Sign-up parses in the service, so every refusal that carries an address is audited (a missing or invalid
   `X-Oms-Client-Ip` or a malformed body is refused by the controller, unaudited: there is no address to write) (`event=SIGN_UP_REFUSED reason=INVALID_INPUT|HANDLE_TAKEN|
-  PASSWORD_POLICY clientIp=…`): `Handle.parse`, then `NewPassword.of` (BR-USR-09: 12..128 characters, not the handle
+  PASSWORD_POLICY clientIp=…`): `Handle.parseNew` (`parse` plus at least one letter, BR-USR-08; on purpose stricter than
+  the realm, whose pattern also covers older accounts), then `NewPassword.of` (BR-USR-09: 12..128 characters, not the handle
   ignoring ASCII case; the realm's `passwordPolicy` says the same and is the backstop). The realm also refuses a
   password on its common-password list (development `docker/keycloak/password-blacklists/`, any case): Keycloak's 400
   `invalidPasswordBlacklistedMessage`, mapped like every `invalidPassword…` code to 422 PASSWORD_POLICY, on sign-up
@@ -82,7 +83,8 @@ no answer says "not changed". Every session this flow opens and does not hand ou
 did not end it, an unusable or late-failing new grant) is ended after the answer on the session-end executor.
 
 ### Sign-in (`SignInService`; the only order)
-1. Parse (controller): `Handle.parse` (ASCII `[A-Za-z0-9._-]` before lower-casing, so the Kelvin sign cannot pass;
+1. Parse (controller): `Handle.parse` (never `parseNew`: a handle without a letter from before the rule keeps working,
+   here and in `KeycloakAccountDirectory`; ASCII `[A-Za-z0-9._-]` before lower-casing, so the Kelvin sign cannot pass;
    then `[a-z0-9._-]{3,64}`, not `service-account-`), `Password.of` (1..128), `ClientIp.parse` (strict IPv4; IPv6 only
    with ':' and hex, never resolved; IPv4-mapped → IPv4). The address comes **only** from `X-Oms-Client-Ip` (the
    gateway sets it and drops the client's copy; trusted because only the gateway's token passes), never `remoteAddr`.

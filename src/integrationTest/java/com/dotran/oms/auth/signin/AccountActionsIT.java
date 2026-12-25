@@ -28,7 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * of two simultaneous sign-ups get 409; the realm's password policy answers the 400 shape the adapter reads, and
  * leaves no user, as does a password on the common-password list (also on change password); sign out everywhere ends every session; a platform admin's is a 204 that changes nothing. Change
  * password: the old password and every old session stop working, the history answers 422, a wrong current password
- * 422 until the counter answers 429, a platform admin's id 401.
+ * 422 until the counter answers 429, a platform admin's id 401. A handle without a letter: no new one, older ones work.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "management.server.port=0")
 @DisplayName("Sign-up, sign out everywhere and change password against a real Keycloak")
@@ -117,6 +117,36 @@ class AccountActionsIT {
         String adminHandle = JSON.readTree(SignInContainers.admin("GET", "/users/" + SignInContainers.ADMIN_ID, null)
                 .body()).get("username").asText();
         assertThat(signUp(adminHandle, PW).statusCode()).isEqualTo(409);
+    }
+
+    /** Digits only and new in every run: the Keycloak container is shared. */
+    private static String digits() {
+        return String.valueOf(java.util.concurrent.ThreadLocalRandom.current().nextLong(1_000_000_000_000L,
+                9_999_999_999_999L));
+    }
+
+    @Test
+    @DisplayName("sign-up without a letter → 400 VALIDATION and no user (BR-USR-08)")
+    void noLetterOnSignUp() throws Exception {
+        String handle = digits();
+        HttpResponse<String> refused = signUp(handle, PW);
+        assertThat(refused.statusCode()).as(refused.body()).isEqualTo(400);
+        assertThat(JSON.readTree(refused.body()).get("code").asText()).isEqualTo("VALIDATION");
+        assertThat(JSON.readTree(SignInContainers.admin("GET", "/users?exact=true&username=" + handle, null).body())
+                .size()).as("no user").isZero();
+    }
+
+    @Test
+    @DisplayName("an account from before the rule, digits only, signs in and changes its password (BR-USR-08)")
+    void noLetterFromBefore() throws Exception {
+        String handle = digits();
+        String id = SignInContainers.user(handle, true, true, null);
+        assertThat(signIn(handle, SignInContainers.PASSWORD).statusCode()).isEqualTo(200);
+        HttpResponse<String> changed = changePassword(id, SignInContainers.PASSWORD, PW);
+        assertThat(changed.statusCode()).as(changed.body()).isEqualTo(200);
+        assertThat(JSON.readTree(changed.body()).get("outcome").asText()).isEqualTo("CHANGED");
+        assertThat(signIn(handle, PW).statusCode()).isEqualTo(200);
+        assertThat(signIn(handle, SignInContainers.PASSWORD).statusCode()).isEqualTo(401);
     }
 
     @Test

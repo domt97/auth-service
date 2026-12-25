@@ -70,12 +70,13 @@ class AccountServicesTest {
         }
 
         @Test
-        @DisplayName("a bad handle or no password → 400, audited INVALID_INPUT, Keycloak not called")
+        @DisplayName("a bad handle, one without a letter or no password → 400, audited INVALID_INPUT, Keycloak not called")
         void invalidInput() {
             assertThatThrownBy(() -> service.signUp("ow ner", PW, ip)).isInstanceOf(InvalidInputException.class);
+            assertThatThrownBy(() -> service.signUp("0905550005", PW, ip)).isInstanceOf(InvalidInputException.class);
             assertThatThrownBy(() -> service.signUp("owner", null, ip)).isInstanceOf(InvalidInputException.class);
-            verify(audit, org.mockito.Mockito.times(2)).signUpRefused(SignUpReason.INVALID_INPUT, ip);
-            verify(metrics, org.mockito.Mockito.times(2)).signUp(SignUpOutcome.INVALID_INPUT);
+            verify(audit, org.mockito.Mockito.times(3)).signUpRefused(SignUpReason.INVALID_INPUT, ip);
+            verify(metrics, org.mockito.Mockito.times(3)).signUp(SignUpOutcome.INVALID_INPUT);
             verifyNoInteractions(admin);
         }
 

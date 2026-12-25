@@ -92,6 +92,7 @@ class KeycloakAccountDirectoryTest {
         holder.tick();
         roles(200, "[]");
         for (String[] c : new String[][]{{"\"username\":\"owner.one\"", "owner.one"}, {"\"username\":\"Owner\"", "owner"},
+                {"\"username\":\"123456\"", "123456"},
                 {"\"username\":7", null}, {"\"username\":\"bad name\"", null}, {"\"x\":1", null}}) {
             server.on(USER_PATH, (ex, b) -> StubHttpServer.respond(ex, 200, "{\"id\":\"" + ID + "\"," + c[0] + "}"));
             StaffAccount account = (StaffAccount) directory.read(UserId.of(ID), deadline());
