@@ -27,6 +27,8 @@ class ApplicationConfigTest {
             "org.springframework.http",
             "org.springframework.web.HttpLogging",
             "org.springframework.web.method.HandlerMethod",
+            "org.springframework.web.servlet.DispatcherServlet",
+            "org.springframework.security.web",
             "org.apache.tomcat",
             "org.apache.catalina",
             "org.apache.coyote",
@@ -67,12 +69,13 @@ class ApplicationConfigTest {
     }
 
     @Test
-    @DisplayName("request logging off, request details off, parse errors never quote the body")
+    @DisplayName("request logging off, request details off, form filter off, parse errors never quote the whole body")
     void noBodyLogging() {
         runner.run(context -> {
             Environment env = context.getEnvironment();
             assertThat(env.getProperty("app.logging.http.enabled")).isEqualTo("false");
             assertThat(env.getProperty("spring.mvc.log-request-details")).isEqualTo("false");
+            assertThat(env.getProperty("spring.mvc.formcontent.filter.enabled")).isEqualTo("false");
             assertThat(env.getProperty("spring.jackson.parser.include-source-in-location")).isEqualTo("false");
         });
     }

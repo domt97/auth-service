@@ -19,9 +19,15 @@ spring:
   mvc:
     # Never log request parameters or headers (passwords and tokens pass through this service).
     log-request-details: false
+    formcontent:
+      filter:
+        # Off: it reads a whole form body of a PUT, PATCH or DELETE into memory before the token is checked, on any path,
+        # and turns it into request parameters. This service takes only JSON.
+        enabled: false
   jackson:
     parser:
-      # A JSON parse error must not quote the request body (it holds a password or a token).
+      # A JSON parse error must not quote the whole body. Its message can still hold a value (a password or token): never
+      # log it.
       include-source-in-location: false
   data:
     redis:
@@ -132,6 +138,9 @@ logging:
     "[org.springframework.web.HttpLogging]": INFO
     # Handler method invocation: TRACE logs the argument values.
     "[org.springframework.web.method.HandlerMethod]": INFO
+    # Request lines with their query string, at DEBUG and TRACE.
+    "[org.springframework.web.servlet.DispatcherServlet]": INFO
+    "[org.springframework.security.web]": INFO
     # Tomcat: DEBUG logs headers and request lines (Authorization, X-Oms-Client-Ip).
     "[org.apache.tomcat]": INFO
     "[org.apache.catalina]": INFO

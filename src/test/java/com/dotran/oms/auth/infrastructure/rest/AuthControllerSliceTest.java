@@ -111,6 +111,36 @@ class AuthControllerSliceTest {
     }
 
     @Test
+    @DisplayName("an unexpected failure with a cause: the handler answers a 500 without any message")
+    void unexpectedFailure() throws Exception {
+        when(refresh.refresh(RefreshToken.of(SECRET)))
+                .thenThrow(new IllegalStateException(SECRET, new RuntimeException(SECRET)));
+        String answer = mvc.perform(json(post(REFRESH), body(SECRET)).with(client("oms-gateway")))
+                .andExpect(status().isInternalServerError()).andReturn().getResponse().getContentAsString();
+        assertThat(answer).contains("Internal Server Error").doesNotContain(SECRET);
+    }
+
+    @Test
+    @DisplayName("Accept: text/html changes nothing: a refusal keeps its status, code and JSON body")
+    void acceptIsIgnored() throws Exception {
+        mvc.perform(json(post(REFRESH), "{\"refreshToken\":" + SECRET + "}").accept(MediaType.TEXT_HTML)
+                        .with(client("oms-gateway")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION"));
+
+        // the gateway acts on this code: it must survive
+        doThrow(new PasswordChangeUnknownException(Duration.ofSeconds(5))).when(changePassword)
+                .changePassword(any(), any(), any(), any());
+        mvc.perform(changeRequest(passwords(PASSWORD, NEW_PASSWORD), "203.0.113.7").accept(MediaType.TEXT_HTML)
+                        .with(client("oms-gateway")))
+                .andExpect(status().isServiceUnavailable()).andExpect(header().string("Retry-After", "5"))
+                .andExpect(jsonPath("$.code").value("PASSWORD_CHANGE_UNKNOWN"));
+
+        when(refresh.refresh(RefreshToken.of(SECRET))).thenThrow(new IllegalStateException(SECRET));
+        mvc.perform(json(post(REFRESH), body(SECRET)).accept(MediaType.TEXT_HTML).with(client("oms-gateway")))
+                .andExpect(status().isInternalServerError()).andExpect(jsonPath("$.status").value(500));
+    }
+
+    @Test
     @DisplayName("refresh with the gateway's token: 200, the new tokens, Cache-Control no-store")
     void refreshOk() throws Exception {
         when(refresh.refresh(RefreshToken.of(SECRET))).thenReturn(new TokenGrant(UserId.of("user-1"), null,

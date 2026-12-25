@@ -53,6 +53,7 @@ abstract class SecretLoggingTestBase {
     static final String RT_NEW = "RTNEW-SECRET-0j1k2l";
     static final String RT_MALFORMED = "RTMALFORMED-SECRET-3m4n";
     static final String RT_CHUNKED = "RTCHUNKED-SECRET-5o6p";
+    static final String RT_QUERY = "RTQUERY-SECRET-1u2v";
     static final String RT_SIGN_OUT = "RTSIGNOUT-SECRET-7q8r";
     static final String RT_NOT_STAFF = "RTNOTSTAFF-SECRET-9s0t";
     static final String LIMITER_KEY = "LIMITERKEYSECRET-0123456789abcdefghij";
@@ -245,7 +246,7 @@ abstract class SecretLoggingTestBase {
         String accessPayload = ACCESS_TOKEN.split("\\.")[1];
         String gatewaySignature = GATEWAY_TOKEN.substring(GATEWAY_TOKEN.lastIndexOf('.') + 1);
         for (String secret : List.of(TOKEN_SECRET, ADMIN_SECRET, ADMIN_TOKEN, RT_OK, RT_ENDED, RT_FAIL, RT_NEW,
-                RT_MALFORMED, RT_CHUNKED, RT_SIGN_OUT, ACCESS_TOKEN, accessPayload, GATEWAY_TOKEN, gatewaySignature,
+                RT_MALFORMED, RT_CHUNKED, RT_QUERY, RT_SIGN_OUT, ACCESS_TOKEN, accessPayload, GATEWAY_TOKEN, gatewaySignature,
                 WRONG_AZP_TOKEN, Base64.getEncoder().encodeToString(TOKEN_SECRET.getBytes(StandardCharsets.UTF_8)),
                 RT_NOT_STAFF, ACCESS_NOT_STAFF, LIMITER_KEY, H_OK, H_WRONG, H_FAIL, H_NOT_STAFF, PW_OK,
                 PW_WRONG, PW_FAIL, PW_NOT_STAFF, PW_MALFORMED, H_SU_OK, H_SU_TAKEN, H_SU_POLICY, H_SU_FAIL, PW_SU_OK,
@@ -286,6 +287,14 @@ abstract class SecretLoggingTestBase {
         assertThat(refresh(GATEWAY_TOKEN, "{\"refreshToken\":" + RT_MALFORMED + "}").statusCode()).isEqualTo(400);
         assertThat(post("/internal/v1/auth/refreshes", GATEWAY_TOKEN, "application/x-www-form-urlencoded",
                 HttpRequest.BodyPublishers.ofString("refreshToken=" + RT_MALFORMED)).statusCode()).isEqualTo(415);
+        // an error handler that cannot answer in HTML would leave the raw parse error to the log
+        assertThat(http.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/internal/v1/auth/refreshes"))
+                .timeout(Duration.ofSeconds(10)).header("Content-Type", "application/json").header("Accept", "text/html")
+                .header("Authorization", "Bearer " + GATEWAY_TOKEN)
+                .POST(HttpRequest.BodyPublishers.ofString("{\"refreshToken\":" + RT_MALFORMED + "}")).build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(400);
+        assertThat(post("/internal/v1/auth/refreshes?refreshToken=" + RT_QUERY, GATEWAY_TOKEN, "application/json",
+                HttpRequest.BodyPublishers.ofString("{}")).statusCode()).isEqualTo(400);
         String big = "{\"refreshToken\":\"" + RT_CHUNKED + "x".repeat(5000) + "\"}";
         HttpResponse<String> chunked = post("/internal/v1/auth/refreshes", GATEWAY_TOKEN, "application/json",
                 HttpRequest.BodyPublishers.ofInputStream(
