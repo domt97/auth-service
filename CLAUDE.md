@@ -257,6 +257,8 @@ com.dotran.oms.auth
   its local-only secrets). Redis: `REDIS_HOST`, `REDIS_PORT`, and `SPRING_DATA_REDIS_USERNAME` /
   `SPRING_DATA_REDIS_PASSWORD` where Redis has an ACL user (none locally: open question 75); with a user, also
   `SPRING_DATA_REDIS_SSL_ENABLED=true`, or the credentials cross the network in clear.
+- In Docker: `Dockerfile` copies the jar that `./gradlew bootJar` built; `development`'s `docker/apps.sh up` builds and starts it with the other services
+  (its `docs/local-apps.md`). A setting with a `localhost` default needs its container address in that repo's `docker-compose.apps.yml`.
 
 ## Alerts
 
